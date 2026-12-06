@@ -1,0 +1,41 @@
+[Unit]
+Description=Tutor (Репетитор) — Multi-user Learning App
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__WORKDIR__
+
+# Важно для CLI-подписок (agy / claude / codex):
+# сервис должен работать под тем же пользователем и HOME, где выполнен вход в CLI.
+Environment=NODE_ENV=production
+Environment=TUTOR_MULTIUSER=1
+Environment=HOME=__HOME__
+Environment=XDG_CONFIG_HOME=__HOME__/.config
+Environment=XDG_CACHE_HOME=__HOME__/.cache
+Environment=PATH=__PATH__
+
+# Необязательный файл с переопределениями (например, PORT, ANTHROPIC_API_KEY и т.п.)
+EnvironmentFile=-/etc/default/tutor
+
+# Перед каждым запуском копируем pyodide/pglite (если ещё не скопированы) и делаем онлайн-бэкап всех баз
+ExecStartPre=__NODE_BIN__ __WORKDIR__/scripts/copy-pyodide.mjs
+ExecStartPre=__NODE_BIN__ __WORKDIR__/scripts/copy-pglite.mjs
+ExecStartPre=__NODE_BIN__ __WORKDIR__/scripts/backup.mjs
+ExecStart=__NODE_BIN__ __WORKDIR__/node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
+
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+# Логи в systemd journal: journalctl -u tutor -f
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tutor
+
+[Install]
+WantedBy=multi-user.target

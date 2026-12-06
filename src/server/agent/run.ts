@@ -18,19 +18,27 @@ import { initialState, planStateText, planView, STATE_PREFIX, SYSTEM_PREFIX } fr
 import { executeToolAsync, semesterBookIds, toolDefs } from "./tools";
 import { runClaudeCodeTurn } from "./claude-code";
 import type { PendingState } from "../db/schema";
+import { userScopeKey, userScopePrefix } from "../user-context";
 
 const MAX_STEPS = 40;
 const g = globalThis as unknown as {
-  __tutorRunning?: Set<number>;
-  __tutorAbort?: Map<number, AbortController>;
-  __tutorInvalid?: Map<number, number>;
+  __tutorRunning?: Set<string>;
+  __tutorAbort?: Map<string, AbortController>;
+  __tutorInvalid?: Map<string, number>;
 };
 const running = (g.__tutorRunning ??= new Set());
 const runningAbort = (g.__tutorAbort ??= new Map());
 const invalidStreak = (g.__tutorInvalid ??= new Map());
 
-export const isRunning = (sessionId: number) => running.has(sessionId);
-export const anyRunning = () => running.size > 0;
+const sessionKey = (sessionId: number) => userScopeKey(String(sessionId));
+
+export const isRunning = (sessionId: number) => running.has(sessionKey(sessionId));
+export function anyRunning(): boolean {
+  const prefix = userScopePrefix();
+  if (!prefix) return running.size > 0;
+  for (const k of running) if (k.startsWith(prefix)) return true;
+  return false;
+}
 
 export class TurnError extends Error {
   constructor(
@@ -135,7 +143,7 @@ function appendInput(db: Db, sessionId: number, input: TurnInput, emit: (e: Stre
         })
         .where(eq(schema.attempts.id, attempt.id))
         .run();
-      invalidStreak.delete(sessionId);
+      invalidStreak.delete(sessionKey(sessionId));
       captureTheory(db, attempt, messages);
       let text = answerResultText(attempt.id, attempt.question, a, auto);
       if (auto) {
@@ -152,8 +160,9 @@ function appendInput(db: Db, sessionId: number, input: TurnInput, emit: (e: Stre
 
     case "invalid_question": {
       if (!pending || pending.attemptId !== input.attemptId) throw new TurnError("Этот вопрос уже не активен", 409);
-      const streak = (invalidStreak.get(sessionId) ?? 0) + 1;
-      invalidStreak.set(sessionId, streak);
+      const sk = sessionKey(sessionId);
+      const streak = (invalidStreak.get(sk) ?? 0) + 1;
+      invalidStreak.set(sk, streak);
       const advice =
         streak >= 2
           ? " Это уже не первая неудача подряд: задай вместо этого вопрос типа choice или free."
@@ -204,10 +213,11 @@ function appendInput(db: Db, sessionId: number, input: TurnInput, emit: (e: Stre
 
 export async function runTurn(sessionId: number, input: TurnInput, emit: (e: StreamEvent) => void): Promise<void> {
   const db = getDb();
-  if (running.has(sessionId)) throw new TurnError("В этой сессии уже идёт ход", 409);
+  const sk = sessionKey(sessionId);
+  if (running.has(sk)) throw new TurnError("В этой сессии уже идёт ход", 409);
   const ac = new AbortController();
-  running.add(sessionId);
-  runningAbort.set(sessionId, ac);
+  running.add(sk);
+  runningAbort.set(sk, ac);
   try {
     appendInput(db, sessionId, input, emit);
 
@@ -293,7 +303,7 @@ export async function runTurn(sessionId: number, input: TurnInput, emit: (e: Str
         const state: PendingState = {
           ...pending,
           siblingResults: results.map(({ tool_use_id, content, is_error }) => ({ tool_use_id, content, is_error })),
-          invalidCount: invalidStreak.get(sessionId) ?? 0,
+          invalidCount: invalidStreak.get(sk) ?? 0,
         };
         db.update(schema.sessions).set({ pending: state }).where(eq(schema.sessions.id, sessionId)).run();
         return;
@@ -310,9 +320,9 @@ export async function runTurn(sessionId: number, input: TurnInput, emit: (e: Str
     if (ac.signal.aborted) return;
     throw e;
   } finally {
-    if (runningAbort.get(sessionId) === ac) {
-      runningAbort.delete(sessionId);
-      running.delete(sessionId);
+    if (runningAbort.get(sk) === ac) {
+      runningAbort.delete(sk);
+      running.delete(sk);
     }
   }
 }
@@ -389,13 +399,14 @@ export function emergencyFinishSession(sessionId: number): SessionSummary {
   const db = getDb();
   const { session, topic } = loadSession(db, sessionId);
 
-  const ac = runningAbort.get(sessionId);
+  const sk = sessionKey(sessionId);
+  const ac = runningAbort.get(sk);
   if (ac) {
-    runningAbort.delete(sessionId);
-    running.delete(sessionId);
+    runningAbort.delete(sk);
+    running.delete(sk);
     ac.abort();
   } else {
-    running.delete(sessionId);
+    running.delete(sk);
   }
 
   if (session.endedAt) {
@@ -416,6 +427,6 @@ export function emergencyFinishSession(sessionId: number): SessionSummary {
     .where(eq(schema.sessions.id, sessionId))
     .run();
   db.update(schema.topics).set({ updatedAt: now }).where(eq(schema.topics.id, topic.id)).run();
-  invalidStreak.delete(sessionId);
+  invalidStreak.delete(sk);
   return summary;
 }

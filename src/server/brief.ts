@@ -20,6 +20,7 @@ import { isText } from "./llm/types";
 import { openScan, pickFiles, readChosen } from "./repo/pick";
 import { isSecretName, MAX_FILE_BYTES } from "./repo/scan";
 import { expandUserPath } from "./paths";
+import { canAccessServerPaths } from "./user-context";
 
 /** Characters of source material the model may see, by reading time. */
 const BUDGET: Record<BriefDepth, number> = { 1: 24_000, 5: 60_000, 15: 120_000 };
@@ -78,6 +79,9 @@ async function fileText(name: string, buf: Buffer, opts: { useVision?: boolean; 
 
 /** Reading files the learner named; refuse secrets, binaries and folders. */
 async function readNamedFile(abs: string, opts: { useVision?: boolean; onProgress?: (text: string) => void } = {}): Promise<{ name: string; content: string }> {
+  if (!canAccessServerPaths()) {
+    throw new Error("На сервере чтение файлов по локальному пути доступно только администратору. Загрузи файлы через браузер.");
+  }
   const p = expandUserPath(abs);
   const name = path.basename(p);
   if (!fs.existsSync(p)) throw new Error(`Файл не найден: ${p}`);
@@ -388,6 +392,7 @@ export function getBrief(id: number) {
 /** Where a repository overview's project lives on this computer (a GitHub one is in data/repos). */
 export function localRepo(source: string): string | null {
   const gh = parseGithub(source);
+  if (!gh && !canAccessServerPaths()) return null;
   const dir = gh ? path.join(REPOS_DIR(), `${gh.owner}__${gh.repo}`) : source;
   return fs.existsSync(dir) ? dir : null;
 }

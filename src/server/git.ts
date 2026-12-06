@@ -5,12 +5,13 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { StreamEvent } from "@/lib/types";
-import { DATA_DIR, expandUserPath } from "./paths";
+import { expandUserPath, userDataDir } from "./paths";
+import { canAccessServerPaths } from "./user-context";
 
 const GITHUB = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([\w./-]+?))?\/?(?:[?#].*)?$/i;
 const SAFE = /^[\w.-]+$/;
 
-export const REPOS_DIR = () => path.join(DATA_DIR, "repos");
+export const REPOS_DIR = () => path.join(userDataDir(), "repos");
 
 function git(args: string[], cwd?: string, timeout = 120_000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -54,6 +55,9 @@ export const isGithubLink = (s: string) => parseGithub(s) !== null;
 export async function resolveRepo(input: string, emit?: (e: StreamEvent) => void): Promise<{ root: string; url: string | null; before: string | null }> {
   const gh = parseGithub(input);
   if (!gh) {
+    if (!canAccessServerPaths()) {
+      throw new Error("На сервере локальные пути доступны только администратору. Укажи публичную ссылку на GitHub.");
+    }
     const p = expandUserPath(input);
     if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw new Error("Папка не найдена. Укажи путь к папке проекта или ссылку на GitHub.");
     return { root: fs.realpathSync(p), url: null, before: null };

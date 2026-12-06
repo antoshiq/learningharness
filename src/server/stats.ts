@@ -31,6 +31,17 @@ export function spentSince(ms: number): number {
     .get()!.c;
 }
 
+/** Total tokens used across model calls since a moment. */
+export function tokensSince(ms: number): number {
+  return getDb()
+    .select({
+      t: sql<number>`coalesce(sum(${schema.usage.inputTokens} + ${schema.usage.outputTokens} + ${schema.usage.cacheReadTokens} + ${schema.usage.cacheWriteTokens}), 0)`,
+    })
+    .from(schema.usage)
+    .where(gte(schema.usage.createdAt, ms))
+    .get()!.t;
+}
+
 /** Current and longest run of consecutive active days. Today may still be empty without breaking the run. */
 export function streaks(active: Set<string>, now = Date.now()): { current: number; longest: number } {
   let current = 0;

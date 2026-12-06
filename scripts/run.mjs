@@ -16,7 +16,8 @@ process.chdir(root);
 
 const args = process.argv.slice(2);
 const mode = args[0] === "dev" ? "dev" : "start";
-const lan = args.includes("--lan");
+const multiuser = args.includes("--multiuser") || process.env.TUTOR_MULTIUSER === "1";
+const lan = !multiuser && args.includes("--lan");
 const port = args.includes("--port") ? args[args.indexOf("--port") + 1] : "3000";
 const open = args.includes("--open");
 const url = `http://localhost:${port}`;
@@ -77,10 +78,11 @@ copyPglite();
 // A copy of the learning data before every start; restore it in Settings → Data.
 const { autoBackup } = await import("./backup.mjs");
 const saved = await autoBackup(process.env.TUTOR_DATA_DIR ?? path.join(root, "data"));
-if (saved) console.log(`Резервная копия данных: ${path.relative(root, saved)}`);
+if (saved) console.log(`Резервная копия данных: ${saved.startsWith(root) ? path.relative(root, saved) : saved}`);
 
 // Child processes must find this same Node first on PATH.
 const env = { ...process.env, PATH: path.dirname(process.execPath) + path.delimiter + process.env.PATH };
+if (multiuser) env.TUTOR_MULTIUSER = "1";
 
 function lanAddresses() {
   return Object.values(os.networkInterfaces())
@@ -132,7 +134,11 @@ if (mode === "start") {
 
 console.log("");
 console.log(`  На этом компьютере:  http://localhost:${port}`);
-if (lan) {
+if (multiuser) {
+  for (const ip of lanAddresses()) console.log(`  По сети / на сервере:  http://${ip}:${port}`);
+  console.log("  Режим: многопользовательский (TUTOR_MULTIUSER=1)");
+  console.log("  Данные администратора при первом входе: data/admin.txt");
+} else if (lan) {
   for (const ip of lanAddresses()) console.log(`  С телефона (та же сеть Wi-Fi):  http://${ip}:${port}`);
   console.log(`  Пароль для входа:  ${env.TUTOR_LAN_PASSWORD}`);
   if (process.platform === "win32") {
@@ -144,7 +150,8 @@ if (lan) {
 console.log("  Остановить: Ctrl+C");
 console.log("");
 
-const child = spawn(process.execPath, [nextBin, mode, "-H", lan ? "0.0.0.0" : "127.0.0.1", "-p", port], {
+const host = multiuser || lan ? "0.0.0.0" : "127.0.0.1";
+const child = spawn(process.execPath, [nextBin, mode, "-H", host, "-p", port], {
   stdio: "inherit",
   env,
 });

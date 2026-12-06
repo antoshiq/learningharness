@@ -9,6 +9,7 @@ export const metadata: Metadata = {
   title: "Репетитор",
   description: "Личный репетитор по программированию и математике",
   manifest: "/manifest.webmanifest",
+  icons: { icon: "/icon.svg", apple: "/icon.svg" },
   appleWebApp: { capable: true, title: "Репетитор", statusBarStyle: "default" },
 };
 

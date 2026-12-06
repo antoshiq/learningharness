@@ -11,6 +11,54 @@ import { parseReply, renderConversation, toolInstructions, VisibleText } from ".
 
 const TIMEOUT_MS = 10 * 60_000;
 
+interface QueueState {
+  active: number;
+  waiters: (() => void)[];
+}
+const gCli = globalThis as unknown as { __tutorCliQueues?: Map<string, QueueState> };
+const cliQueues = (gCli.__tutorCliQueues ??= new Map());
+
+/** Max parallel CLI runs per provider (agy / codex / claude). Configurable via TUTOR_CLI_CONCURRENCY. */
+export function cliConcurrency(): number {
+  const n = Number(process.env.TUTOR_CLI_CONCURRENCY);
+  return Number.isInteger(n) && n >= 1 && n <= 16 ? n : 2;
+}
+
+/**
+ * Queue concurrent CLI invocations so multiple users sharing a single server
+ * CLI subscription wait cleanly instead of racing or hitting burst limits.
+ */
+export async function withCliSlot<T>(key: string, fn: () => Promise<T>, signal?: AbortSignal, limit = cliConcurrency()): Promise<T> {
+  const q = cliQueues.get(key) ?? { active: 0, waiters: [] };
+  cliQueues.set(key, q);
+
+  if (q.active >= limit) {
+    if (signal?.aborted) throw new LlmError("Запрос отменён", 0);
+    await new Promise<void>((resolve, reject) => {
+      const wake = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = q.waiters.indexOf(wake);
+        if (idx >= 0) q.waiters.splice(idx, 1);
+        reject(new LlmError("Запрос отменён", 0));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      q.waiters.push(wake);
+    });
+  }
+
+  q.active++;
+  try {
+    return await fn();
+  } finally {
+    q.active--;
+    const next = q.waiters.shift();
+    if (next) next();
+  }
+}
+
 /** Model names go on the command line, so only plain identifiers are allowed. */
 export function checkModel(model: string, label: string) {
   if (!/^[\w.:/-]+$/.test(model)) throw new LlmError(`${label}: недопустимое имя модели «${model}».`);
@@ -50,59 +98,64 @@ export interface CliRun {
 
 /** Start the program, feed the prompt on stdin and read JSON lines from stdout. */
 export function runJsonLines(run: CliRun): Promise<{ code: number | null; stderr: string; missing: boolean }> {
-  return new Promise((resolve, reject) => {
-    const win = process.platform === "win32";
-    const child = spawn(win ? winQuote(run.bin) : run.bin, win ? run.args.map(winQuote) : run.args, {
-      cwd: run.cwd,
-      env: run.env,
-      shell: win,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let stderr = "";
-    let pending = "";
-    const timer = setTimeout(() => child.kill(), TIMEOUT_MS);
-    const abort = () => child.kill();
-    run.signal?.addEventListener("abort", abort);
+  return withCliSlot(
+    run.bin,
+    () =>
+      new Promise((resolve, reject) => {
+        const win = process.platform === "win32";
+        const child = spawn(win ? winQuote(run.bin) : run.bin, win ? run.args.map(winQuote) : run.args, {
+          cwd: run.cwd,
+          env: run.env,
+          shell: win,
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let stderr = "";
+        let pending = "";
+        const timer = setTimeout(() => child.kill(), TIMEOUT_MS);
+        const abort = () => child.kill();
+        run.signal?.addEventListener("abort", abort);
 
-    const line = (s: string) => {
-      const t = s.trim();
-      if (!t.startsWith("{")) return;
-      try {
-        run.onEvent(JSON.parse(t) as Record<string, unknown>);
-      } catch {
-        /* not an event line */
-      }
-    };
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      pending += chunk;
-      const lines = pending.split("\n");
-      pending = lines.pop() ?? "";
-      lines.forEach(line);
-    });
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
-      if (stderr.length < 20_000) stderr += chunk;
-    });
-    child.on("error", (e: NodeJS.ErrnoException) => {
-      clearTimeout(timer);
-      if (e.code === "ENOENT") resolve({ code: null, stderr: e.message, missing: true });
-      else reject(e);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      run.signal?.removeEventListener("abort", abort);
-      line(pending);
-      // The Windows shell reports a missing program as text, not as ENOENT.
-      const missing = /is not recognized as an internal or external command|не является внутренней или внешней/i.test(stderr);
-      resolve({ code, stderr, missing });
-    });
-    child.stdin.on("error", () => {
-      /* the program exited before reading everything; reported via close */
-    });
-    child.stdin.end(run.input, "utf8");
-  });
+        const line = (s: string) => {
+          const t = s.trim();
+          if (!t.startsWith("{")) return;
+          try {
+            run.onEvent(JSON.parse(t) as Record<string, unknown>);
+          } catch {
+            /* not an event line */
+          }
+        };
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          pending += chunk;
+          const lines = pending.split("\n");
+          pending = lines.pop() ?? "";
+          lines.forEach(line);
+        });
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (chunk: string) => {
+          if (stderr.length < 20_000) stderr += chunk;
+        });
+        child.on("error", (e: NodeJS.ErrnoException) => {
+          clearTimeout(timer);
+          if (e.code === "ENOENT") resolve({ code: null, stderr: e.message, missing: true });
+          else reject(e);
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          run.signal?.removeEventListener("abort", abort);
+          line(pending);
+          // The Windows shell reports a missing program as text, not as ENOENT.
+          const missing = /is not recognized as an internal or external command|не является внутренней или внешней/i.test(stderr);
+          resolve({ code, stderr, missing });
+        });
+        child.stdin.on("error", () => {
+          /* the program exited before reading everything; reported via close */
+        });
+        child.stdin.end(run.input, "utf8");
+      }),
+    run.signal,
+  );
 }
 
 /** Environment without the given variables (API keys that would bypass the subscription). */

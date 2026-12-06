@@ -83,11 +83,12 @@ interface CopilotToken {
   /** The GitHub token it was made from (a new sign-in invalidates it). */
   from: string;
 }
-let cached: CopilotToken | null = null;
+const cachedTokens = new Map<string, CopilotToken>();
 
 /** The short-lived Copilot token for a GitHub token, renewed a minute before it expires. */
 export async function copilotToken(github: string): Promise<CopilotToken> {
-  if (cached && cached.from === github && cached.expiresAt - 60_000 > Date.now()) return cached;
+  const hit = cachedTokens.get(github);
+  if (hit && hit.expiresAt - 60_000 > Date.now()) return hit;
   let res: Response;
   try {
     res = await fetch("https://api.github.com/copilot_internal/v2/token", {
@@ -103,17 +104,18 @@ export async function copilotToken(github: string): Promise<CopilotToken> {
   if (!res.ok) throw new LlmError(`GitHub Copilot: ошибка ${res.status} при получении токена.`, res.status);
   const j = (await res.json()) as { token?: string; expires_at?: number; endpoints?: { api?: string } };
   if (!j.token) throw new LlmError("GitHub Copilot: токен не выдан.");
-  cached = {
+  const next: CopilotToken = {
     token: j.token,
     expiresAt: (j.expires_at ?? Date.now() / 1000 + 600) * 1000,
     api: (j.endpoints?.api ?? "https://api.githubcopilot.com").replace(/\/+$/, ""),
     from: github,
   };
-  return cached;
+  cachedTokens.set(github, next);
+  return next;
 }
 
-async function connect(): Promise<Connection> {
-  const github = apiKey("copilot");
+async function connect(getKey: () => string | undefined = () => apiKey("copilot")): Promise<Connection> {
+  const github = getKey();
   if (!github) throw new LlmError(LOGIN, 401);
   const t = await copilotToken(github);
   return {
@@ -136,11 +138,11 @@ function pickModels(list: Record<string, unknown>[]): string[] {
     .map((m) => m.id as string);
 }
 
-export function copilotProvider(): LlmProvider {
+export function copilotProvider(getKey?: () => string | undefined): LlmProvider {
   return openAiProvider({
     id: "copilot",
     label: "GitHub Copilot",
-    connect,
+    connect: () => connect(getKey),
     visionHeaders: { "copilot-vision-request": "true" },
     unauthorized: "GitHub Copilot: вход устарел. Войди через GitHub заново в «Настройках».",
     pickModels,

@@ -19,7 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPdf } from "./extract";
 import { looksScanned, ocrPdfPage } from "./ocr";
-import { DATA_DIR } from "./paths";
+import { userDataDir } from "./paths";
 import { chatAs } from "./llm";
 import { isText } from "./llm/types";
 
@@ -347,7 +347,7 @@ export interface BookInput {
 
 /** First step: read the file and store its pages. Fast and model-free; the outline comes later. */
 /** Where a book's original file is kept. */
-export const bookFile = (id: number, format: "pdf" | "text") => path.join(DATA_DIR, "books", `${id}.${format === "pdf" ? "pdf" : "txt"}`);
+export const bookFile = (id: number, format: "pdf" | "text") => path.join(userDataDir(), "books", `${id}.${format === "pdf" ? "pdf" : "txt"}`);
 
 export async function storeBook(input: BookInput): Promise<{ id: number; bookmarks: OutlineEntry[] }> {
   if (input.data.length > MAX_BOOK_BYTES) throw new Error(`${input.name} больше 100 МБ.`);
@@ -422,7 +422,7 @@ export async function ocrBook(bookId: number, onProgress?: (done: number, total:
   if (waiting.length) {
     if (!book.file) throw new Error("Исходный файл книги не сохранился: загрузи её заново.");
     const { getDocumentProxy } = await import("unpdf");
-    const doc = await getDocumentProxy(new Uint8Array(fs.readFileSync(path.join(DATA_DIR, "books", book.file))));
+    const doc = await getDocumentProxy(new Uint8Array(fs.readFileSync(path.join(userDataDir(), "books", book.file))));
     let done = book.ocrTotal - waiting.length;
     for (const w of waiting) {
       onProgress?.(done, book.ocrTotal);
@@ -508,7 +508,7 @@ export async function outlineBook(bookId: number, onStep?: (text: string) => voi
 export function deleteBook(bookId: number) {
   const db = getDb();
   const book = db.select({ file: schema.books.file }).from(schema.books).where(eq(schema.books.id, bookId)).get();
-  if (book?.file) fs.rmSync(path.join(DATA_DIR, "books", book.file), { force: true });
+  if (book?.file) fs.rmSync(path.join(userDataDir(), "books", book.file), { force: true });
   db.transaction((tx) => {
     tx.delete(schema.bookSections).where(eq(schema.bookSections.bookId, bookId)).run();
     tx.delete(schema.bookPages).where(eq(schema.bookPages.bookId, bookId)).run();

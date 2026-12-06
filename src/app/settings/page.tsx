@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, cx, inputClass, Loading, Notice, Page, TopNav } from "@/components/ui";
-import { AppearanceCard, DataCard, GoalCard, LimitCard, TheoryCard } from "@/components/SettingsExtras";
+import { AccountCard, AppearanceCard, DataCard, GoalCard, LimitCard, ModelSourceCard, TheoryCard } from "@/components/SettingsExtras";
 import { api } from "@/lib/api";
 import type { AppConfig, ProviderId, RoleConfig } from "@/lib/types";
 
@@ -76,15 +76,19 @@ function RoleEditor({
   title,
   hint,
   role,
+  allowedProviders,
   onSave,
 }: {
   name: "strong" | "cheap";
   title: string;
   hint: string;
   role: RoleConfig;
+  allowedProviders?: (keyof typeof PROVIDER_LABEL)[];
   onSave: (r: RoleConfig) => Promise<void>;
 }) {
-  const [provider, setProvider] = useState<ProviderId>(role.provider);
+  const providerList = allowedProviders ?? (Object.keys(PROVIDER_LABEL) as (keyof typeof PROVIDER_LABEL)[]);
+  const initialProvider = providerList.includes(role.provider as keyof typeof PROVIDER_LABEL) ? role.provider : providerList[0];
+  const [provider, setProvider] = useState<ProviderId>(initialProvider);
   const [model, setModel] = useState(role.model);
   const [models, setModels] = useState<string[]>([]);
   const [msg, setMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
@@ -120,7 +124,7 @@ function RoleEditor({
           }}
           aria-label="Провайдер"
         >
-          {(Object.keys(PROVIDER_LABEL) as (keyof typeof PROVIDER_LABEL)[]).map((p) => (
+          {providerList.map((p) => (
             <option key={p} value={p}>
               {PROVIDER_LABEL[p]}
             </option>
@@ -295,6 +299,14 @@ export default function SettingsPage() {
     }
   };
 
+  const isMulti = !!cfg?.multiUser?.enabled;
+  const isRegularUser = cfg?.multiUser?.user.role === "user";
+  const usingShared = !!cfg?.multiUser?.usingSharedModel;
+  const editableRoles = cfg ? (cfg.ownRoles ?? cfg.roles) : null;
+  const allowedProviders: (keyof typeof PROVIDER_LABEL)[] | undefined = isRegularUser
+    ? ["anthropic", "openrouter", "custom", "copilot"]
+    : undefined;
+
   return (
     <>
       <TopNav tab="Настройки" icon="gear" crumbs={[{ label: "Настройки" }]} />
@@ -307,141 +319,169 @@ export default function SettingsPage() {
           <div className="space-y-6">
             {cfg.mockEnabled && <Notice tone="warn">Включён тестовый режим (TUTOR_MOCK=1): вместо настоящей модели отвечает сценарий-заглушка.</Notice>}
 
-            <Card className="space-y-5">
-              <div>
-                <h2 className="text-[15px] font-semibold text-bright">Ключи доступа</h2>
-                <p className="mt-1 text-sm text-muted">
-                  Ключи хранятся в файле <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">.tutor/secrets.json</code> в твоей домашней папке, вне проекта, и никогда не
-                  показываются в браузере. Отправляются они только выбранному провайдеру.
-                </p>
-              </div>
-              <KeyField label="Anthropic" saved={cfg.has.anthropic} hint="sk-ant-…" onSave={(v) => put({ keys: { anthropic: v } })} />
-              <KeyField label="OpenRouter" saved={cfg.has.openrouter} hint="sk-or-…" onSave={(v) => put({ keys: { openrouter: v } })} />
-            </Card>
+            <AccountCard cfg={cfg} />
+            <ModelSourceCard cfg={cfg} put={put} />
 
-            <Card className="space-y-4">
-              <div>
-                <h2 className="text-[15px] font-semibold text-bright">Свой сервер</h2>
-                <p className="mt-1 text-sm text-muted">
-                  Любой адрес, совместимый с OpenAI API: локальные Ollama и LM Studio или другой провайдер. Модель должна поддерживать вызов инструментов (tool
-                  calling), иначе уроки работать не будут.
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  className={cx(inputClass, "font-mono text-[15px]")}
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  placeholder="http://localhost:11434/v1"
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  aria-label="Адрес сервера"
-                />
-                <Button variant="primary" disabled={url.trim() === cfg.customBaseUrl} onClick={() => put({ customBaseUrl: url })}>
-                  Сохранить
-                </Button>
-              </div>
-              <KeyField label="Ключ для своего сервера (если нужен)" saved={cfg.has.customKey} hint="необязательно" onSave={(v) => put({ keys: { custom: v } })} />
-            </Card>
+            {!usingShared && (
+              <>
+                <Card className="space-y-5">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-bright">Ключи доступа</h2>
+                    <p className="mt-1 text-sm text-muted">
+                      {isRegularUser
+                        ? "Твои личные ключи хранятся отдельно в папке твоего аккаунта на сервере и никогда не показываются в браузере."
+                        : (
+                          <>
+                            Ключи хранятся в файле <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">.tutor/secrets.json</code> в твоей домашней папке, вне проекта, и никогда не
+                            показываются в браузере. Отправляются они только выбранному провайдеру.
+                          </>
+                        )}
+                    </p>
+                  </div>
+                  <KeyField label="Anthropic" saved={cfg.has.anthropic} hint="sk-ant-…" onSave={(v) => put({ keys: { anthropic: v } })} />
+                  <KeyField label="OpenRouter" saved={cfg.has.openrouter} hint="sk-or-…" onSave={(v) => put({ keys: { openrouter: v } })} />
+                </Card>
 
-            <Card className="space-y-3">
-              <h2 className="text-[15px] font-semibold text-bright">Подписка Claude</h2>
-              <p className="text-sm text-muted">
-                Можно учиться на подписке Claude (Pro или Max) без API-ключа. Приложение запускает программу Claude Code, установленную на этом компьютере, под твоим
-                входом. Ключ или пароль от аккаунта приложению не нужны и нигде в нём не хранятся.
-              </p>
-              <ol className="list-decimal space-y-1 pl-5 text-sm text-muted">
-                <li>
-                  Открой терминал, запусти <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">claude</code> и войди командой <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">/login</code>, если ещё не
-                  входил.
-                </li>
-                <li>Ниже, в «Моделях», выбери «Подписка Claude» и модель: opus, sonnet или haiku.</li>
-                <li>Нажми «Сохранить», затем «Проверить».</li>
-              </ol>
-              <p className="text-sm text-muted">
-                Лимиты общие с Claude Code и claude.ai: уроки расходуют ту же квоту. Стоимость в приложении для подписки не показывается, только токены. Этот способ
-                рассчитан на личное использование: раздавать приложение другим с входом через подписку правила Anthropic не разрешают.
-              </p>
-            </Card>
+                <Card className="space-y-4">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-bright">Свой сервер</h2>
+                    <p className="mt-1 text-sm text-muted">
+                      Любой адрес, совместимый с OpenAI API: локальные Ollama и LM Studio или другой провайдер. Модель должна поддерживать вызов инструментов (tool
+                      calling), иначе уроки работать не будут.
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      className={cx(inputClass, "font-mono text-[15px]")}
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      placeholder="http://localhost:11434/v1"
+                      spellCheck={false}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      aria-label="Адрес сервера"
+                    />
+                    <Button variant="primary" disabled={url.trim() === cfg.customBaseUrl} onClick={() => put({ customBaseUrl: url })}>
+                      Сохранить
+                    </Button>
+                  </div>
+                  <KeyField label="Ключ для своего сервера (если нужен)" saved={cfg.has.customKey} hint="необязательно" onSave={(v) => put({ keys: { custom: v } })} />
+                </Card>
 
-            <Card className="space-y-3">
-              <h2 className="text-[15px] font-semibold text-bright">Подписка ChatGPT и аккаунт Google</h2>
-              <p className="text-sm text-muted">
-                Так же, как с Claude, можно учиться без API-ключа: приложение запускает установленную на компьютере программу под твоим входом. Нужен Node.js 20 или
-                новее.
-              </p>
-              <div className="text-sm text-muted">
-                <div className="text-bright">ChatGPT (Plus, Pro, Business…) через Codex</div>
-                <ol className="mt-1 list-decimal space-y-1 pl-5">
-                  <li>
-                    Установи: <code className={code}>npm install -g @openai/codex</code>
-                  </li>
-                  <li>
-                    Войди: <code className={code}>codex login</code> → «Sign in with ChatGPT».
-                  </li>
-                  <li>В «Моделях» выбери «Подписка ChatGPT» и модель (default — модель Codex по умолчанию).</li>
-                </ol>
-              </div>
-              <div className="text-sm text-muted">
-                <div className="text-bright">Аккаунт Google через Antigravity</div>
-                <ol className="mt-1 list-decimal space-y-1 pl-5">
-                  <li>
-                    Установи Antigravity CLI (<code className={code}>agy</code>) с{" "}
-                    <a className="underline" href="https://antigravity.google" target="_blank" rel="noopener noreferrer">
-                      antigravity.google
-                    </a>
-                    .
-                  </li>
-                  <li>
-                    Запусти <code className={code}>agy</code> в терминале и войди через Google. Там же командой <code className={code}>/model</code> можно выбрать
-                    модель по умолчанию.
-                  </li>
-                  <li>
-                    В «Моделях» выбери «Аккаунт Google (Antigravity)». Модель default берёт ту, что выбрана в agy; «Загрузить список моделей» покажет остальные,
-                    доступные в Antigravity.
-                  </li>
-                </ol>
-              </div>
-              <p className="text-sm text-muted">
-                Лимиты общие с Codex, ChatGPT и Antigravity. Ответ приходит чуть медленнее, чем по API-ключу: на каждый шаг запускается программа. Стоимость не
-                показывается, только токены. Используй это подключение только для себя.
-              </p>
-            </Card>
+                {!isRegularUser && (
+                  <>
+                    <Card className="space-y-3">
+                      <h2 className="text-[15px] font-semibold text-bright">Подписка Claude</h2>
+                      <p className="text-sm text-muted">
+                        Можно учиться на подписке Claude (Pro или Max) без API-ключа. Приложение запускает программу Claude Code, установленную на этом компьютере, под твоим
+                        входом. Ключ или пароль от аккаунта приложению не нужны и нигде в нём не хранятся.
+                      </p>
+                      <ol className="list-decimal space-y-1 pl-5 text-sm text-muted">
+                        <li>
+                          Открой терминал, запусти <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">claude</code> и войди командой <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">/login</code>, если ещё не
+                          входил.
+                        </li>
+                        <li>Ниже, в «Моделях», выбери «Подписка Claude» и модель: opus, sonnet или haiku.</li>
+                        <li>Нажми «Сохранить», затем «Проверить».</li>
+                      </ol>
+                      <p className="text-sm text-muted">
+                        Лимиты общие с Claude Code и claude.ai: уроки расходуют ту же квоту. Стоимость в приложении для подписки не показывается, только токены. Этот способ
+                        рассчитан на личное использование: раздавать приложение другим с входом через подписку правила Anthropic не разрешают.
+                      </p>
+                    </Card>
 
-            <Card className="space-y-3">
-              <h2 className="text-[15px] font-semibold text-bright">GitHub Copilot</h2>
-              <p className="text-sm text-muted">
-                Можно учиться на подписке Copilot (подойдёт и бесплатный план) без API-ключа: войди через GitHub один раз, дальше приложение обращается к Copilot
-                напрямую. Доступны модели твоего плана. Инструменты урока и фото решений работают так же, как по API-ключу.
-              </p>
-              <CopilotLogin signedIn={cfg.has.copilot} onChange={setCfg} />
-              <p className="text-sm text-muted">
-                Расходуются запросы твоего плана Copilot (у сильных моделей это premium requests), стоимость в приложении не показывается. Вход хранится вместе с
-                ключами в <code className={code}>.tutor/secrets.json</code>. Это тот же вход, что у плагинов Copilot для редакторов. GitHub не описывает его для
-                сторонних программ, так что он может перестать работать. Используй его только для себя.
-              </p>
-            </Card>
+                    <Card className="space-y-3">
+                      <h2 className="text-[15px] font-semibold text-bright">Подписка ChatGPT и аккаунт Google</h2>
+                      <p className="text-sm text-muted">
+                        Так же, как с Claude, можно учиться без API-ключа: приложение запускает установленную на компьютере программу под твоим входом. Нужен Node.js 20 или
+                        новее.
+                      </p>
+                      <div className="text-sm text-muted">
+                        <div className="text-bright">ChatGPT (Plus, Pro, Business…) через Codex</div>
+                        <ol className="mt-1 list-decimal space-y-1 pl-5">
+                          <li>
+                            Установи: <code className={code}>npm install -g @openai/codex</code>
+                          </li>
+                          <li>
+                            Войди: <code className={code}>codex login</code> → «Sign in with ChatGPT».
+                          </li>
+                          <li>В «Моделях» выбери «Подписка ChatGPT» и модель (default — модель Codex по умолчанию).</li>
+                        </ol>
+                      </div>
+                      <div className="text-sm text-muted">
+                        <div className="text-bright">Аккаунт Google через Antigravity</div>
+                        <ol className="mt-1 list-decimal space-y-1 pl-5">
+                          <li>
+                            Установи Antigravity CLI (<code className={code}>agy</code>) с{" "}
+                            <a className="underline" href="https://antigravity.google" target="_blank" rel="noopener noreferrer">
+                              antigravity.google
+                            </a>
+                            .
+                          </li>
+                          <li>
+                            Запусти <code className={code}>agy</code> в терминале и войди через Google. Там же командой <code className={code}>/model</code> можно выбрать
+                            модель по умолчанию.
+                          </li>
+                          <li>
+                            В «Моделях» выбери «Аккаунт Google (Antigravity)». Модель default берёт ту, что выбрана в agy; «Загрузить список моделей» покажет остальные,
+                            доступные в Antigravity.
+                          </li>
+                        </ol>
+                      </div>
+                      <p className="text-sm text-muted">
+                        Лимиты общие с Codex, ChatGPT и Antigravity. Ответ приходит чуть медленнее, чем по API-ключу: на каждый шаг запускается программа. Стоимость не
+                        показывается, только токены. Используй это подключение только для себя.
+                      </p>
+                    </Card>
+                  </>
+                )}
 
-            <Card className="space-y-6">
-              <h2 className="text-[15px] font-semibold text-bright">Модели</h2>
-              <RoleEditor
-                key={`strong-${cfg.roles.strong.provider}-${cfg.roles.strong.model}`}
-                name="strong"
-                title="Основная"
-                hint="Ведёт уроки, практику и повторение, анализирует репозиторий. От неё зависит качество обучения — бери самую сильную, какую готов оплачивать."
-                role={cfg.roles.strong}
-                onSave={(r) => put({ roles: { strong: r } })}
-              />
-              <RoleEditor
-                key={`cheap-${cfg.roles.cheap.provider}-${cfg.roles.cheap.model}`}
-                name="cheap"
-                title="Быстрая"
-                hint="Отвечает на боковые вопросы. Подойдёт недорогая модель."
-                role={cfg.roles.cheap}
-                onSave={(r) => put({ roles: { cheap: r } })}
-              />
-            </Card>
+                <Card className="space-y-3">
+                  <h2 className="text-[15px] font-semibold text-bright">GitHub Copilot</h2>
+                  <p className="text-sm text-muted">
+                    Можно учиться на подписке Copilot (подойдёт и бесплатный план) без API-ключа: войди через GitHub один раз, дальше приложение обращается к Copilot
+                    напрямую. Доступны модели твоего плана. Инструменты урока и фото решений работают так же, как по API-ключу.
+                  </p>
+                  <CopilotLogin signedIn={cfg.has.copilot} onChange={setCfg} />
+                  <p className="text-sm text-muted">
+                    Расходуются запросы твоего плана Copilot (у сильных моделей это premium requests), стоимость в приложении не показывается. Вход хранится вместе с
+                    ключами{isRegularUser ? " в папке твоего аккаунта" : <> в <code className={code}>.tutor/secrets.json</code></>}. Это тот же вход, что у плагинов Copilot для редакторов. GitHub не описывает его для
+                    сторонних программ, так что он может перестать работать. Используй его только для себя.
+                  </p>
+                </Card>
+
+                {editableRoles && (
+                  <Card className="space-y-6">
+                    <div>
+                      <h2 className="text-[15px] font-semibold text-bright">Модели</h2>
+                      {isMulti && !isRegularUser && (
+                        <p className="mt-1 text-sm text-muted">
+                          Эти же модели используются по умолчанию как общая модель сервера для приглашённых друзей (управляется в «Админ-панели»).
+                        </p>
+                      )}
+                    </div>
+                    <RoleEditor
+                      key={`strong-${editableRoles.strong.provider}-${editableRoles.strong.model}`}
+                      name="strong"
+                      title="Основная"
+                      hint="Ведёт уроки, практику и повторение, анализирует репозиторий. От неё зависит качество обучения — бери самую сильную, какую готов оплачивать."
+                      role={editableRoles.strong}
+                      allowedProviders={allowedProviders}
+                      onSave={(r) => put({ roles: { strong: r } })}
+                    />
+                    <RoleEditor
+                      key={`cheap-${editableRoles.cheap.provider}-${editableRoles.cheap.model}`}
+                      name="cheap"
+                      title="Быстрая"
+                      hint="Отвечает на боковые вопросы. Подойдёт недорогая модель."
+                      role={editableRoles.cheap}
+                      allowedProviders={allowedProviders}
+                      onSave={(r) => put({ roles: { cheap: r } })}
+                    />
+                  </Card>
+                )}
+              </>
+            )}
 
             <TheoryCard cfg={cfg} put={put} />
             <GoalCard key={`goal-${cfg.dailyGoal}`} cfg={cfg} put={put} />
@@ -449,17 +489,19 @@ export default function SettingsPage() {
             <AppearanceCard />
             <DataCard />
 
-            <Card className="space-y-2">
-              <h2 className="text-[15px] font-semibold text-bright">Доступ с телефона</h2>
-              <p className="text-sm text-muted">
-                Запусти на компьютере <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">start-lan.sh</code> (или{" "}
-                <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">start-lan.cmd</code> на Windows) вместо{" "}
-                <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">start.sh</code> /{" "}
-                <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">start.cmd</code>. В
-                окне появится адрес вида <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">http://192.168.x.x:3000</code> и пароль. Телефон должен быть в той же сети Wi-Fi.
-                Компьютер при этом должен оставаться включённым.
-              </p>
-            </Card>
+            {!isMulti && (
+              <Card className="space-y-2">
+                <h2 className="text-[15px] font-semibold text-bright">Доступ с телефона</h2>
+                <p className="text-sm text-muted">
+                  Запусти на компьютере <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">start-lan.sh</code> (или{" "}
+                  <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">start-lan.cmd</code> на Windows) вместо{" "}
+                  <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">start.sh</code> /{" "}
+                  <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">start.cmd</code>. В
+                  окне появится адрес вида <code className="rounded-sm bg-code px-1 py-px font-mono text-xs text-text">http://192.168.x.x:3000</code> и пароль. Телефон должен быть в той же сети Wi-Fi.
+                  Компьютер при этом должен оставаться включённым.
+                </p>
+              </Card>
+            )}
           </div>
         )}
       </Page>

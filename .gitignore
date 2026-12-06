@@ -43,6 +43,7 @@ next-env.d.ts
 # local runtime
 /.node/
 /data/
+/projects_backup/
 
 /public/pyodide/
 /public/pglite/

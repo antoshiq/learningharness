@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, formatDate } from "@/lib/api";
+import { api, formatDate, formatTokens } from "@/lib/api";
 import {
   DESIGN_STYLES,
   STYLE_META,
@@ -165,7 +166,7 @@ export function AppearanceCard() {
           options={(["system", "light", "dark"] as ThemePref[]).map((p) => [p, THEME_LABEL[p]] as const)}
         />
       </div>
-      <p className="text-sm text-muted">Выбор хранится в этом браузере. Стиль и тему можно быстро менять и через Ctrl+K.</p>
+      <p className="text-sm text-muted">Выбор сохраняется в аккаунте и синхронизируется между устройствами. Стиль и тему можно быстро менять и через Ctrl+K.</p>
     </Card>
   );
 }
@@ -416,6 +417,247 @@ export function DataCard() {
           </Button>
         </div>
       </Sheet>
+    </Card>
+  );
+}
+
+/** Multi-user account card: username, role, admin panel link, password change, logout. */
+export function AccountCard({ cfg }: { cfg: AppConfig }) {
+  const mu = cfg.multiUser;
+  const [changing, setChanging] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [msg, setMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (!mu?.enabled) return null;
+
+  const changePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api("/api/auth/password", { body: { currentPassword, newPassword } });
+      setCurrentPassword("");
+      setNewPassword("");
+      setChanging(false);
+      setMsg({ tone: "ok", text: "Пароль обновлён." });
+    } catch (err) {
+      setMsg({ tone: "bad", text: err instanceof Error ? err.message : String(err) });
+    }
+    setBusy(false);
+  };
+
+  const logout = async () => {
+    setBusy(true);
+    try {
+      await api("/api/auth/logout", { body: {} });
+    } finally {
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.href = "/login";
+    }
+  };
+
+  return (
+    <Card className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-[15px] font-semibold text-bright">Аккаунт</h2>
+            <code className="rounded-sm bg-code px-1.5 py-0.5 font-mono text-xs text-bright">@{mu.user.username}</code>
+            {mu.user.role === "admin" ? <Badge tone="accent">администратор</Badge> : <Badge>пользователь</Badge>}
+          </div>
+          <p className="mt-1 text-sm text-muted">
+            Все твои темы, уроки, книги и прогресс привязаны к этому аккаунту и синхронизируются между всеми устройствами.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {mu.user.role === "admin" && (
+            <Link
+              href="/admin"
+              className="inline-flex h-[34px] items-center gap-1.5 rounded-sm bg-accent-strong px-3 text-sm text-accent-fg transition-colors hover:bg-accent-hover sm:h-[30px]"
+            >
+              Админ-панель
+            </Link>
+          )}
+          <Button small variant="ghost" onClick={() => setChanging((v) => !v)}>
+            {changing ? "Отмена" : "Сменить пароль"}
+          </Button>
+          <Button small variant="ghost" disabled={busy} onClick={logout}>
+            Выйти
+          </Button>
+        </div>
+      </div>
+
+      {changing && (
+        <form onSubmit={changePassword} className="grid gap-2 border-t border-border pt-3 sm:grid-cols-[1fr_1fr_auto]">
+          <input
+            type="password"
+            className={inputClass}
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="Текущий пароль"
+            autoComplete="current-password"
+          />
+          <input
+            type="password"
+            className={inputClass}
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="Новый пароль (от 6 символов)"
+            autoComplete="new-password"
+          />
+          <Button variant="primary" disabled={busy || !currentPassword || newPassword.length < 6} onClick={(e) => changePassword(e)}>
+            Сохранить
+          </Button>
+          <button type="submit" className="hidden" />
+        </form>
+      )}
+
+      {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
+    </Card>
+  );
+}
+
+/** Hybrid LLM selector for non-admin users in multi-user mode. */
+export function ModelSourceCard({ cfg, put }: { cfg: AppConfig; put: (body: unknown) => Promise<void> }) {
+  const mu = cfg.multiUser;
+  const [testMsg, setTestMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  if (!mu?.enabled || mu.user.role === "admin") return null;
+
+  const canShared = mu.user.canUseSharedModel;
+  const usingShared = mu.usingSharedModel;
+
+  const testShared = async () => {
+    setTesting(true);
+    setTestMsg(null);
+    try {
+      const r = await api<{ reply: string }>("/api/settings/test", { body: { role: "strong" } });
+      setTestMsg({ tone: "ok", text: `Общая модель отвечает: «${r.reply.trim()}»` });
+    } catch (e) {
+      setTestMsg({ tone: "bad", text: e instanceof Error ? e.message : String(e) });
+    }
+    setTesting(false);
+  };
+
+  return (
+    <Card className="space-y-4">
+      <div>
+        <h2 className="text-[15px] font-semibold text-bright">Источник модели</h2>
+        <p className="mt-1 text-sm text-muted">
+          Можно учиться на общей модели сервера (настроенной администратором) или подключить свой личный API-ключ / GitHub Copilot.
+        </p>
+      </div>
+
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <button
+          type="button"
+          disabled={!canShared}
+          onClick={() => canShared && !usingShared && put({ modelSource: "shared" })}
+          aria-pressed={usingShared}
+          className={cx(
+            "rounded-md border p-3 text-left transition-colors",
+            usingShared ? "border-accent bg-accent-soft" : "border-border hover:bg-surface-2",
+            !canShared && "cursor-not-allowed opacity-55",
+          )}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-bright">Общая модель сервера</span>
+            {!canShared ? (
+              <Badge tone="warn">отключено</Badge>
+            ) : mu.sharedReady ? (
+              <Badge tone="ok">доступно</Badge>
+            ) : (
+              <Badge tone="warn">не настроено</Badge>
+            )}
+          </div>
+          <div className="mt-1 text-xs text-muted">
+            {canShared
+              ? `Основная: ${mu.sharedRoles.strong.provider} / ${mu.sharedRoles.strong.model}. Ключи не нужны.`
+              : "Администратор отключил общую модель для твоего аккаунта."}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => usingShared && put({ modelSource: "own" })}
+          aria-pressed={!usingShared}
+          className={cx(
+            "rounded-md border p-3 text-left transition-colors",
+            !usingShared ? "border-accent bg-accent-soft" : "border-border hover:bg-surface-2",
+          )}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-bright">Свой ключ / Copilot</span>
+            {!usingShared && <Badge tone="accent">активно</Badge>}
+          </div>
+          <div className="mt-1 text-xs text-muted">
+            Укажи свой ключ Anthropic, OpenRouter, свой OpenAI-сервер или войди в личный GitHub Copilot.
+          </div>
+        </button>
+      </div>
+
+      {usingShared && (mu.user.sharedDailyTokenLimit !== null || mu.user.sharedDailyUsdLimit !== null) && (
+        <div className="space-y-2 rounded-md border border-border bg-bg/50 p-3">
+          <div className="text-xs font-medium text-bright">Твоя дневная квота общей модели</div>
+          {mu.user.sharedDailyTokenLimit !== null && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-xs text-muted tabular-nums">
+                <span>Сегодня: {formatTokens(mu.tokensToday)} токенов</span>
+                <span>из {formatTokens(mu.user.sharedDailyTokenLimit)}</span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                <div
+                  className={cx(
+                    "grow-x h-full rounded-full",
+                    mu.tokensToday >= mu.user.sharedDailyTokenLimit
+                      ? "bg-bad"
+                      : mu.tokensToday >= mu.user.sharedDailyTokenLimit * 0.8
+                        ? "bg-warn"
+                        : "bg-ok",
+                  )}
+                  style={{ width: `${Math.min(100, (mu.tokensToday / mu.user.sharedDailyTokenLimit) * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+          {mu.user.sharedDailyUsdLimit !== null && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-xs text-muted tabular-nums">
+                <span>Расход сегодня: ${cfg.spentToday.toFixed(cfg.spentToday < 0.01 && cfg.spentToday > 0 ? 4 : 2)}</span>
+                <span>из ${mu.user.sharedDailyUsdLimit.toFixed(2)}</span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                <div
+                  className={cx(
+                    "grow-x h-full rounded-full",
+                    cfg.spentToday >= mu.user.sharedDailyUsdLimit
+                      ? "bg-bad"
+                      : cfg.spentToday >= mu.user.sharedDailyUsdLimit * 0.8
+                        ? "bg-warn"
+                        : "bg-ok",
+                  )}
+                  style={{ width: `${Math.min(100, (cfg.spentToday / mu.user.sharedDailyUsdLimit) * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {usingShared && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button small disabled={testing} onClick={testShared}>
+            {testing ? "Проверяю…" : "Проверить общую модель"}
+          </Button>
+          {!mu.sharedReady && (
+            <span className="text-xs text-warn">Администратор ещё не настроил общую модель.</span>
+          )}
+        </div>
+      )}
+      {testMsg && <Notice tone={testMsg.tone}>{testMsg.text}</Notice>}
     </Card>
   );
 }

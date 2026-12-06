@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { DATA_DIR } from "./paths";
+import { userDataDir } from "./paths";
 import { getDb, schema } from "./db";
 import type { BookRole } from "./db/schema";
 
@@ -120,7 +120,7 @@ export interface BookInfo {
 /** Path of a book's original file, if it is still on disk. */
 export function bookFilePath(file: string | null): string | null {
   if (!file || !/^\d+\.(pdf|txt)$/.test(file)) return null;
-  const p = path.join(DATA_DIR, "books", file);
+  const p = path.join(userDataDir(), "books", file);
   return fs.existsSync(p) ? p : null;
 }
 

@@ -5,11 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { closeDb, getDb } from "./db";
-import { DATA_DIR } from "./paths";
+import { DATA_DIR, userDataDir } from "./paths";
 import { anyRunning } from "./agent/run";
 
 export const BACKUP_DIR = path.join(DATA_DIR, "backups");
-const DB_FILE = () => path.join(DATA_DIR, "tutor.db");
+export const backupDir = () => path.join(userDataDir(), "backups");
+const DB_FILE = () => path.join(userDataDir(), "tutor.db");
 const NAME_RE = /^[\w.-]+\.db$/;
 const REQUIRED = ["topics", "nodes", "sessions", "attempts", "parking", "usage"];
 
@@ -38,12 +39,13 @@ export async function exportCopy(): Promise<{ file: string; name: string }> {
 }
 
 export function listBackups(): BackupInfo[] {
-  if (!fs.existsSync(BACKUP_DIR)) return [];
+  const dir = backupDir();
+  if (!fs.existsSync(dir)) return [];
   return fs
-    .readdirSync(BACKUP_DIR)
+    .readdirSync(dir)
     .filter((n) => NAME_RE.test(n))
     .map((name) => {
-      const st = fs.statSync(path.join(BACKUP_DIR, name));
+      const st = fs.statSync(path.join(dir, name));
       return { name, size: st.size, at: st.mtimeMs, auto: name.startsWith("auto-") };
     })
     .sort((a, b) => b.at - a.at);
@@ -75,7 +77,7 @@ export async function restoreFrom(source: string): Promise<{ savedAs: string }> 
   if (anyRunning()) throw new Error("Сейчас идёт ход репетитора. Дождись его окончания и повтори.");
   validate(source);
   const savedAs = `before-restore-${stamp()}.db`;
-  await snapshot(path.join(BACKUP_DIR, savedAs));
+  await snapshot(path.join(backupDir(), savedAs));
 
   const tmp = DB_FILE() + ".restore";
   fs.copyFileSync(source, tmp);
@@ -89,7 +91,7 @@ export async function restoreFrom(source: string): Promise<{ savedAs: string }> 
 
 export function backupPath(name: string): string {
   if (!NAME_RE.test(name)) throw new Error("Некорректное имя копии");
-  const file = path.join(BACKUP_DIR, name);
+  const file = path.join(backupDir(), name);
   if (!fs.existsSync(file)) throw new Error("Копия не найдена");
   return file;
 }

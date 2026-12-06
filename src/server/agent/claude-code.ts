@@ -9,9 +9,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { createSdkMcpServer, query, tool, type Options, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { eq } from "drizzle-orm";
-import { getRoles, getTheoryDepth } from "../config";
+import { getRoles, getTheoryDepth, isUsingSharedModel } from "../config";
 import { getDb, schema } from "../db";
 import type { PendingState } from "../db/schema";
+import { withCliSlot } from "../llm/cli";
+import { startOfDay, tokensSince } from "../stats";
+import { currentUser } from "../user-context";
 import {
   imagesOf,
   isText,
@@ -169,20 +172,35 @@ const isMissingSession = (detail: string) => /no conversation found|session.*(no
 
 /** Run the model side of one turn through Claude Code. The learner's input is already saved. */
 export async function runClaudeCodeTurn(sessionId: number, emit: (e: StreamEvent) => void): Promise<void> {
-  const db = getDb();
-  const first = db.select().from(schema.sessions).where(eq(schema.sessions.id, sessionId)).get()!;
-  try {
-    await attempt(sessionId, first.cc ?? null, emit);
-  } catch (e) {
-    const detail = e instanceof Error ? e.message : String(e);
-    if (first.cc && isMissingSession(detail)) {
-      // Claude Code no longer has that session: start a new one and replay the lesson so far.
-      db.update(schema.sessions).set({ cc: null }).where(eq(schema.sessions.id, sessionId)).run();
-      await attempt(sessionId, null, emit);
-      return;
+  if (isUsingSharedModel()) {
+    const u = currentUser();
+    if (u?.sharedDailyTokenLimit !== null && u?.sharedDailyTokenLimit !== undefined) {
+      const used = tokensSince(startOfDay());
+      if (used >= u.sharedDailyTokenLimit) {
+        const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)} млн` : `${Math.round(n / 1000)} тыс.`);
+        throw new LlmError(
+          `Дневной лимит общей модели исчерпан (${fmt(used)} из ${fmt(u.sharedDailyTokenLimit)} токенов). Завтра лимит обновится — или подключи свой ключ в «Настройках».`,
+          429,
+        );
+      }
     }
-    throw e instanceof LlmError ? e : new LlmError(describeFailure(undefined, detail));
   }
+  await withCliSlot("claude-code", async () => {
+    const db = getDb();
+    const first = db.select().from(schema.sessions).where(eq(schema.sessions.id, sessionId)).get()!;
+    try {
+      await attempt(sessionId, first.cc ?? null, emit);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      if (first.cc && isMissingSession(detail)) {
+        // Claude Code no longer has that session: start a new one and replay the lesson so far.
+        db.update(schema.sessions).set({ cc: null }).where(eq(schema.sessions.id, sessionId)).run();
+        await attempt(sessionId, null, emit);
+        return;
+      }
+      throw e instanceof LlmError ? e : new LlmError(describeFailure(undefined, detail));
+    }
+  });
 }
 
 async function attempt(sessionId: number, cc: { sessionId: string; sent: number } | null, emit: (e: StreamEvent) => void) {
@@ -333,56 +351,62 @@ export function claudeCodeProvider(): LlmProvider {
     async listModels() {
       return ["opus", "sonnet", "haiku"];
     },
-    async chat(req: LlmRequest): Promise<LlmResult> {
-      if (req.tools?.length) throw new LlmError("Подключение через Claude Code не поддерживает этот вызов.");
-      const prompt =
-        req.messages.length === 1
-          ? text(req.messages[0])
-          : req.messages.map((m) => `${m.role === "user" ? "Ученик" : "Помощник"}: ${text(m)}`).join("\n\n") +
-            "\n\nОтветь на последнее сообщение ученика.";
-      let out = "";
-      let usage: Usage | undefined;
-      let failure: string | null = null;
-      try {
-        // Photos travel inside the user message, as image blocks.
-        const images = imagesOf(req.messages);
-        const input: string | AsyncIterable<SDKUserMessage> = images.length
-          ? (async function* () {
-              yield { type: "user", parent_tool_use_id: null, message: { role: "user", content: [...images, { type: "text", text: prompt }] } } as SDKUserMessage;
-            })()
-          : prompt;
-        const q = query({ prompt: input, options: { ...baseOptions(req.model, req.system), persistSession: false, maxTurns: 1 } });
-        for await (const m of q) {
-          if (m.type === "stream_event" && !m.parent_tool_use_id) {
-            const ev = m.event;
-            if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
-              out += ev.delta.text;
-              req.onText?.(ev.delta.text);
+    chat(req: LlmRequest): Promise<LlmResult> {
+      return withCliSlot(
+        "claude-code",
+        async () => {
+          if (req.tools?.length) throw new LlmError("Подключение через Claude Code не поддерживает этот вызов.");
+          const prompt =
+            req.messages.length === 1
+              ? text(req.messages[0])
+              : req.messages.map((m) => `${m.role === "user" ? "Ученик" : "Помощник"}: ${text(m)}`).join("\n\n") +
+                "\n\nОтветь на последнее сообщение ученика.";
+          let out = "";
+          let usage: Usage | undefined;
+          let failure: string | null = null;
+          try {
+            // Photos travel inside the user message, as image blocks.
+            const images = imagesOf(req.messages);
+            const input: string | AsyncIterable<SDKUserMessage> = images.length
+              ? (async function* () {
+                  yield { type: "user", parent_tool_use_id: null, message: { role: "user", content: [...images, { type: "text", text: prompt }] } } as SDKUserMessage;
+                })()
+              : prompt;
+            const q = query({ prompt: input, options: { ...baseOptions(req.model, req.system), persistSession: false, maxTurns: 1 } });
+            for await (const m of q) {
+              if (m.type === "stream_event" && !m.parent_tool_use_id) {
+                const ev = m.event;
+                if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+                  out += ev.delta.text;
+                  req.onText?.(ev.delta.text);
+                }
+              } else if (m.type === "assistant" && m.error) failure = describeFailure(m.error, "");
+              else if (m.type === "result") {
+                usage = m.usage;
+                if (m.subtype !== "success") failure ??= describeFailure(undefined, m.errors.join("; "));
+                else if (m.is_error) failure ??= describeFailure(undefined, m.result);
+                else if (!out) out = m.result;
+              }
             }
-          } else if (m.type === "assistant" && m.error) failure = describeFailure(m.error, "");
-          else if (m.type === "result") {
-            usage = m.usage;
-            if (m.subtype !== "success") failure ??= describeFailure(undefined, m.errors.join("; "));
-            else if (m.is_error) failure ??= describeFailure(undefined, m.result);
-            else if (!out) out = m.result;
+          } catch (e) {
+            throw new LlmError(describeFailure(undefined, e instanceof Error ? e.message : String(e)));
           }
-        }
-      } catch (e) {
-        throw new LlmError(describeFailure(undefined, e instanceof Error ? e.message : String(e)));
-      }
-      if (failure) throw new LlmError(failure);
-      const content: Block[] = [{ type: "text", text: out }];
-      return {
-        content,
-        stopReason: "end",
-        usage: {
-          inputTokens: usage?.input_tokens ?? 0,
-          outputTokens: usage?.output_tokens ?? 0,
-          cacheReadTokens: usage?.cache_read_input_tokens ?? 0,
-          cacheWriteTokens: usage?.cache_creation_input_tokens ?? 0,
-          cost: null,
+          if (failure) throw new LlmError(failure);
+          const content: Block[] = [{ type: "text", text: out }];
+          return {
+            content,
+            stopReason: "end",
+            usage: {
+              inputTokens: usage?.input_tokens ?? 0,
+              outputTokens: usage?.output_tokens ?? 0,
+              cacheReadTokens: usage?.cache_read_input_tokens ?? 0,
+              cacheWriteTokens: usage?.cache_creation_input_tokens ?? 0,
+              cost: null,
+            },
+          };
         },
-      };
+        req.signal,
+      );
     },
   };
 }

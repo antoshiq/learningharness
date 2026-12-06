@@ -24,6 +24,10 @@ export async function streamPost(url: string, body: unknown, onEvent: (e: Stream
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+  if (res.status === 401 && typeof window !== "undefined" && window.location.pathname !== "/login") {
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.href = "/login";
+  }
   if (!res.ok || !res.body || !res.headers.get("content-type")?.includes("text/event-stream")) {
     const data = await res.json().catch(() => ({}));
     throw new Error((data as { error?: string }).error ?? `Ошибка ${res.status}`);

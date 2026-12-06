@@ -1,0 +1,11 @@
+[Unit]
+Description=Tutor (Репетитор) — Daily Online SQLite Backup
+
+[Service]
+Type=oneshot
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__WORKDIR__
+Environment=HOME=__HOME__
+EnvironmentFile=-/etc/default/tutor
+ExecStart=__NODE_BIN__ __WORKDIR__/scripts/backup.mjs

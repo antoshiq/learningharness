@@ -2,11 +2,21 @@
 
 import { useEffect, useState } from "react";
 import { STYLE_KEY, THEME_KEY as KEY, UI_KEY } from "./theme-script";
+import type { AppearancePref } from "./types";
 
-/** Light or dark: as in the system, or picked by the learner. Stored per browser. */
+/** Light or dark: as in the system, or picked by the learner. Synced to account settings + localStorage. */
 export type ThemePref = "system" | "light" | "dark";
 
 const EVENT = "tutor:theme";
+
+function persistAppearance(patch: AppearancePref) {
+  if (typeof window === "undefined" || window.location.pathname === "/login") return;
+  fetch("/api/settings", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ appearance: patch }),
+  }).catch(() => {});
+}
 
 export function getThemePref(): ThemePref {
   try {
@@ -17,7 +27,7 @@ export function getThemePref(): ThemePref {
   }
 }
 
-export function setThemePref(pref: ThemePref) {
+function applyThemeLocal(pref: ThemePref) {
   try {
     if (pref === "system") localStorage.removeItem(KEY);
     else localStorage.setItem(KEY, pref);
@@ -26,6 +36,11 @@ export function setThemePref(pref: ThemePref) {
   if (pref === "system") root.removeAttribute("data-theme");
   else root.setAttribute("data-theme", pref);
   window.dispatchEvent(new Event(EVENT));
+}
+
+export function setThemePref(pref: ThemePref) {
+  applyThemeLocal(pref);
+  persistAppearance({ theme: pref });
 }
 
 function resolveDark(): boolean {
@@ -78,12 +93,17 @@ export function getUiStyle(): UiStyle {
   }
 }
 
-export function setUiStyle(style: UiStyle) {
+function applyUiLocal(style: UiStyle) {
   try {
     localStorage.setItem(UI_KEY, style);
   } catch {}
   document.documentElement.setAttribute("data-ui", style);
   window.dispatchEvent(new Event(UI_EVENT));
+}
+
+export function setUiStyle(style: UiStyle) {
+  applyUiLocal(style);
+  persistAppearance({ ui: style });
 }
 
 export function useUiStyle(): [UiStyle, (s: UiStyle) => void] {
@@ -169,13 +189,32 @@ export function getDesignStyle(): DesignStyle {
   }
 }
 
-export function setDesignStyle(style: DesignStyle) {
+function applyDesignLocal(style: DesignStyle) {
   try {
     if (style === "vscode") localStorage.removeItem(STYLE_KEY);
     else localStorage.setItem(STYLE_KEY, style);
   } catch {}
   document.documentElement.setAttribute("data-style", style);
   window.dispatchEvent(new Event(STYLE_EVENT));
+}
+
+export function setDesignStyle(style: DesignStyle) {
+  applyDesignLocal(style);
+  persistAppearance({ style });
+}
+
+/** Apply account-synced appearance from the server without echoing a PUT back. */
+export function applyServerAppearance(pref: AppearancePref | null | undefined) {
+  if (!pref || typeof window === "undefined") return;
+  if (pref.style && DESIGN_STYLES.includes(pref.style) && pref.style !== getDesignStyle()) {
+    applyDesignLocal(pref.style);
+  }
+  if (pref.theme && (pref.theme === "system" || pref.theme === "light" || pref.theme === "dark") && pref.theme !== getThemePref()) {
+    applyThemeLocal(pref.theme);
+  }
+  if (pref.ui && (pref.ui === "minimal" || pref.ui === "classic") && pref.ui !== getUiStyle()) {
+    applyUiLocal(pref.ui);
+  }
 }
 
 export function useDesignStyle(): [DesignStyle, (s: DesignStyle) => void] {

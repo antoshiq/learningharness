@@ -157,8 +157,35 @@ export interface RoleConfig {
   provider: ProviderId;
   model: string;
 }
+export type ModelSource = "shared" | "own";
+
+export interface AppearancePref {
+  style?: "vscode" | "obsidian" | "paper" | "catppuccin" | "gruvbox" | "linear";
+  theme?: "system" | "light" | "dark";
+  ui?: "minimal" | "classic";
+}
+
+export interface MultiUserInfo {
+  enabled: true;
+  user: {
+    id: number;
+    username: string;
+    role: "admin" | "user";
+    canUseSharedModel: boolean;
+    sharedDailyTokenLimit: number | null;
+    sharedDailyUsdLimit: number | null;
+  };
+  modelSource: ModelSource;
+  usingSharedModel: boolean;
+  sharedRoles: { strong: RoleConfig; cheap: RoleConfig };
+  sharedReady: boolean;
+  tokensToday: number;
+}
+
 export interface AppConfig {
   roles: { strong: RoleConfig; cheap: RoleConfig };
+  /** In multi-user mode, the user's own saved model roles (even when using the server's shared model). */
+  ownRoles?: { strong: RoleConfig; cheap: RoleConfig };
   customBaseUrl: string;
   has: { anthropic: boolean; openrouter: boolean; custom: boolean; customKey: boolean; copilot: boolean };
   mockEnabled: boolean;
@@ -169,6 +196,10 @@ export interface AppConfig {
   dailyGoal: number;
   /** How much theory the tutor gives on a new idea. */
   theoryDepth: TheoryDepth;
+  /** Account-synced design style, theme, and VS Code UI mode. */
+  appearance?: AppearancePref | null;
+  /** Present when TUTOR_MULTIUSER=1 is enabled on the server. */
+  multiUser?: MultiUserInfo;
 }
 
 export type TheoryDepth = "brief" | "balanced" | "detailed";

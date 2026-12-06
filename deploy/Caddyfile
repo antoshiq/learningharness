@@ -1,0 +1,21 @@
+# Замени tutor.example.com на свой домен (A-запись должна указывать на IP сервера).
+# Caddy сам получит и будет автоматически продлевать HTTPS-сертификат Let's Encrypt.
+
+tutor.example.com {
+    encode zstd gzip
+
+    # Книги до 100 МБ + документы до 50 МБ
+    request_body {
+        max_size 150MB
+    }
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+
+    reverse_proxy 127.0.0.1:3000 {
+        # Обязательно для потокового вывода (SSE) уроков и прогресса загрузки файлов
+        flush_interval -1
+    }
+}

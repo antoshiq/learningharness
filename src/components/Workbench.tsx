@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { api, formatDate } from "@/lib/api";
 import {
+  applyServerAppearance,
   DESIGN_STYLES,
   STYLE_META,
   THEME_LABEL,
@@ -358,7 +359,10 @@ export function Workbench({ children }: { children: ReactNode }) {
       .then((d) => setTopics(d.topics))
       .catch(() => {});
     api<AppConfig>("/api/settings")
-      .then(setConfig)
+      .then((c) => {
+        setConfig(c);
+        applyServerAppearance(c.appearance);
+      })
       .catch(() => {});
     try {
       let id = topicIdInPath ?? null;
@@ -442,6 +446,22 @@ export function Workbench({ children }: { children: ReactNode }) {
     out.push({ id: "stats", icon: "chart", label: "Статистика и расходы", run: () => router.push("/stats") });
     out.push({ id: "home", icon: "files", label: "Все темы", run: () => router.push("/") });
     out.push({ id: "settings", icon: "gear", label: "Настройки: ключи и модели", run: () => router.push("/settings") });
+    if (config?.multiUser?.user.role === "admin") {
+      out.push({ id: "admin", icon: "gear", label: "Админ-панель", hint: "инвайт-коды и пользователи", run: () => router.push("/admin") });
+    }
+    if (config?.multiUser?.enabled) {
+      out.push({
+        id: "logout",
+        icon: "close",
+        label: `Выйти из аккаунта (@${config.multiUser.user.username})`,
+        run: () => {
+          api("/api/auth/logout", { body: {} }).finally(() => {
+            // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+            window.location.href = "/login";
+          });
+        },
+      });
+    }
     out.push({ id: "sidebar", icon: "sidebar", label: "Показать или скрыть проводник", hint: "Ctrl+B", run: toggleSidebar });
     for (const s of DESIGN_STYLES) {
       if (s === designStyle) continue;
@@ -475,7 +495,7 @@ export function Workbench({ children }: { children: ReactNode }) {
       },
     });
     return out;
-  }, [topics, router, toggleSidebar, themePref, setThemePref, uiStyle, setUiStyle, designStyle, setDesignStyle]);
+  }, [topics, config, router, toggleSidebar, themePref, setThemePref, uiStyle, setUiStyle, designStyle, setDesignStyle]);
 
   const openPalette = useCallback(() => setPalette(true), []);
   const navigate = useCallback((href: string) => router.push(href), [router]);
@@ -486,7 +506,7 @@ export function Workbench({ children }: { children: ReactNode }) {
 
   if (bare) return <>{children}</>;
 
-  const inSettings = path.startsWith("/settings");
+  const inSettings = path.startsWith("/settings") || path.startsWith("/admin");
   const section = path.startsWith("/semester")
     ? "semester"
     : path.startsWith("/plan")
@@ -509,6 +529,43 @@ export function Workbench({ children }: { children: ReactNode }) {
   const dueTotal = (topics ?? []).reduce((s, t) => s + t.due, 0);
   const cycleTheme = () => setThemePref(themePref === "dark" ? "light" : themePref === "light" ? "system" : "dark");
   const themeIcon: IconName = themePref === "dark" ? "moon" : themePref === "light" ? "sun" : "contrast";
+  const muUser = config?.multiUser?.enabled ? config.multiUser.user : null;
+  const logout = () => {
+    api("/api/auth/logout", { body: {} }).finally(() => {
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.href = "/login";
+    });
+  };
+  const accountHeaderControls = (variant: "compact" | "pill" | "tui" = "compact") => {
+    if (!muUser) return null;
+    const baseBtn =
+      variant === "pill"
+        ? "flex h-7 items-center gap-1 rounded-full border border-border bg-surface/90 px-2.5 text-xs text-muted hover:border-accent/50 hover:text-bright"
+        : variant === "tui"
+          ? "flex h-full items-center gap-1 border-l border-border-strong px-2 text-xs text-muted hover:bg-surface-2 hover:text-bright"
+          : "flex h-6 items-center gap-1 rounded-sm px-1.5 text-xs text-muted hover:bg-surface-2 hover:text-bright";
+    return (
+      <div className={cx("flex shrink-0 items-center", variant === "tui" ? "h-full" : "gap-1")}>
+        {muUser.role === "admin" && (
+          <Link
+            href="/admin"
+            title="Админ-панель: инвайт-коды и пользователи"
+            className={cx(baseBtn, path.startsWith("/admin") && "text-accent font-medium")}
+          >
+            <span className="hidden md:inline">Админ</span>
+            <span className="md:hidden">А</span>
+          </Link>
+        )}
+        <Link href="/settings" title={`Аккаунт @${muUser.username}`} className={cx(baseBtn, "font-mono text-text")}>
+          <span className="max-w-[96px] truncate">@{muUser.username}</span>
+        </Link>
+        <button type="button" onClick={logout} title="Выйти из аккаунта" aria-label="Выйти из аккаунта" className={baseBtn}>
+          <span className="hidden sm:inline">Выйти</span>
+          <Icon name="close" size={13} className="sm:hidden" />
+        </button>
+      </div>
+    );
+  };
 
   const activity = (href: string, icon: IconName, label: string, active: boolean, badge = 0, extra?: string) => (
     <Link
@@ -574,6 +631,7 @@ export function Workbench({ children }: { children: ReactNode }) {
           <button onClick={cycleTheme} aria-label="Сменить тему" className="grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-surface-2 hover:text-bright">
             <Icon name={themeIcon} size={16} />
           </button>
+          {accountHeaderControls("compact")}
           <Link href="/settings" aria-label="Настройки" className="grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-surface-2 hover:text-bright sm:hidden">
             <Icon name="gear" size={16} />
           </Link>
@@ -660,6 +718,7 @@ export function Workbench({ children }: { children: ReactNode }) {
               <button onClick={cycleTheme} aria-label="Сменить тему" className="grid size-8 place-items-center rounded-sm text-muted hover:bg-surface-2 hover:text-bright">
                 <Icon name={themeIcon} size={17} />
               </button>
+              {accountHeaderControls("compact")}
               <Link href="/settings" aria-label="Настройки" className="grid size-8 place-items-center rounded-sm text-muted hover:bg-surface-2 hover:text-bright md:hidden">
                 <Icon name="gear" size={17} />
               </Link>
@@ -732,6 +791,7 @@ export function Workbench({ children }: { children: ReactNode }) {
           <button onClick={cycleTheme} aria-label="Сменить тему" className="grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-surface-2 hover:text-bright">
             <Icon name={themeIcon} size={17} />
           </button>
+          {accountHeaderControls("pill")}
         </div>
 
         {sidebar && <div className="fixed inset-0 z-30 bg-black/20" onClick={toggleSidebar} />}
@@ -821,6 +881,7 @@ export function Workbench({ children }: { children: ReactNode }) {
           >
             <Icon name={themeIcon} size={15} />
           </button>
+          {accountHeaderControls("tui")}
         </div>
 
         <SideBar open={sidebar} topics={topics} detail={detail} topicId={detail?.topic.id ?? null} sessionId={sessionId ? Number(sessionId) : null} now={now} style="gruvbox" />
@@ -873,6 +934,7 @@ export function Workbench({ children }: { children: ReactNode }) {
           <button onClick={cycleTheme} aria-label="Сменить тему" className="grid size-8 place-items-center rounded-lg text-muted hover:bg-surface-2">
             <Icon name={themeIcon} size={16} />
           </button>
+          {accountHeaderControls("compact")}
           <Link href="/settings" aria-label="Настройки" className="grid size-8 place-items-center rounded-lg text-muted hover:bg-surface-2">
             <Icon name="gear" size={16} />
           </Link>
@@ -933,8 +995,17 @@ export function Workbench({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          <div className="mt-auto border-t border-border pt-2">
-            {sideItem("/settings", "gear", "Настройки", section === "settings")}
+          <div className="mt-auto space-y-0.5 border-t border-border pt-2">
+            {muUser?.role === "admin" && sideItem("/admin", "gear", "Админ-панель", path.startsWith("/admin"))}
+            {sideItem("/settings", "gear", "Настройки", section === "settings" && !path.startsWith("/admin"))}
+            {muUser && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-surface/70 px-2.5 py-1.5 text-xs">
+                <span className="truncate font-mono text-bright">@{muUser.username}</span>
+                <button type="button" onClick={logout} className="shrink-0 text-muted hover:text-bright">
+                  Выйти
+                </button>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -968,7 +1039,7 @@ export function Workbench({ children }: { children: ReactNode }) {
         <Link href="/settings" aria-label="Настройки" className="grid size-7 shrink-0 place-items-center rounded-sm text-muted hover:bg-surface-2 hover:text-bright sm:hidden">
           <Icon name="gear" />
         </Link>
-        <span className="hidden w-[76px] shrink-0 sm:block" />
+        {muUser ? accountHeaderControls("compact") : <span className="hidden w-[76px] shrink-0 sm:block" />}
       </div>
 
       {/* Icons sit straight on the backdrop; the side bar and the editor are rounded blocks with gaps. */}
