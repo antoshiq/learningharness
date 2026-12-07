@@ -10,7 +10,7 @@ import { BRIEF_KIND_LABEL, DEPTH_LABEL } from "@/lib/brief";
 
 interface Brief {
   id: number;
-  kind: "topic" | "files" | "repo" | "url" | "changes";
+  kind: "topic" | "files" | "repo" | "url" | "changes" | "review";
   title: string;
   source: string;
   depth: number;
@@ -108,7 +108,7 @@ export default function BriefDetailPage() {
                   <Icon name="book" /> Открыть тему
                 </LinkButton>
               ) : (
-                <Button variant="primary" onClick={study} disabled={busy}>
+                <Button variant="primary" onClick={study} disabled={busy} title="Откроет тему в режиме погружения MIT — этот экскурс сразу станет Картой 80/20">
                   <Icon name="book" /> {busy ? "Создаю тему…" : "Учить это подробно"}
                 </Button>
               )}
@@ -124,6 +124,11 @@ export default function BriefDetailPage() {
                     <Icon name="redo" /> Что изменилось
                   </LinkButton>
                 </>
+              )}
+              {b.kind === "review" && (
+                <LinkButton href="/sandbox" variant="ghost">
+                  <Icon name="play" /> Песочница
+                </LinkButton>
               )}
               <Button
                 variant="ghost"

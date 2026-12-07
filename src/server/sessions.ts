@@ -1,14 +1,15 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "./db";
-import { getTheoryDepth } from "./config";
+import { getPracticeIntensity, getTheoryDepth } from "./config";
 import { measureSessionContext, type SessionContextInfo } from "./agent/context";
 import { systemPrompt } from "./agent/prompts";
 import { isRunning } from "./agent/run";
-import { dueNodes, isHiddenText, planView } from "./agent/state";
+import { dueNodes, isHiddenText, planView, topicEffectivePace } from "./agent/state";
 import { sessionFeedback } from "./feedback";
 import type { StepFeedbackKind } from "./db/schema";
 import { semesterBookIds, toolDefs } from "./agent/tools";
 import { isText, isToolUse } from "./llm/types";
+import { parseSessionMode } from "@/lib/session-modes";
 import type { PlanNodeView, SessionSummary, TranscriptItem, UsageTotals } from "@/lib/types";
 
 export function usageTotals(where: { sessionId?: number; topicId?: number }): UsageTotals {
@@ -121,7 +122,11 @@ export function getSessionView(id: number): SessionView | null {
 
   const bookIds = semesterBookIds(db, topic);
   const context = measureSessionContext(
-    systemPrompt(s.kind, topic.kind, getTheoryDepth()),
+    systemPrompt(s.kind, topic.kind, getTheoryDepth(), {
+      ...topicEffectivePace(db, topic),
+      practiceIntensity: getPracticeIntensity(),
+      sessionGoal: s.goal,
+    }),
     s.messages,
     toolDefs(topic.kind, bookIds.length > 0),
   );
@@ -175,7 +180,8 @@ export function createSession(input: {
   const topic = db.select().from(schema.topics).where(eq(schema.topics.id, input.topicId)).get();
   if (!topic) throw new Error("Тема не найдена");
   const plan = planView(db, topic.id);
-  if (input.kind === "practice" && !plan.some((n) => n.status !== "new")) {
+  const special = parseSessionMode(input.goal);
+  if (input.kind === "practice" && !special && !plan.some((n) => n.status !== "new")) {
     throw new Error("Практика доступна после первого пройденного узла");
   }
   if (input.kind === "review" && !dueNodes(db, topic.id).length) throw new Error("Сейчас нечего повторять");
@@ -201,17 +207,45 @@ export interface TopicCard {
   goal: string;
   kind: "topic" | "repo";
   repoPath: string | null;
+  pace: "standard" | "immersion";
+  preset: "evening" | "night" | "weekend" | "deadline" | null;
+  deadlineAt: number | null;
   total: number;
   mastered: number;
   learning: number;
   due: number;
   openSessionId: number | null;
+  /** Hemingway anchor: concrete next step from the most recent finished session. */
+  nextStep: string | null;
   updatedAt: number;
+  /** Non-null when this topic is a module of a semester. */
+  semester: { id: number; title: string; moduleIdx: number; kind: "regular" | "prereq"; pace: "standard" | "immersion" } | null;
 }
 
 export function listTopics(): TopicCard[] {
   const db = getDb();
   const now = Date.now();
+  const semById = new Map(
+    db
+      .select({ id: schema.semesters.id, title: schema.semesters.title, pace: schema.semesters.pace })
+      .from(schema.semesters)
+      .all()
+      .map((s) => [s.id, { title: s.title, pace: s.pace }]),
+  );
+  const semByTopic = new Map<number, { id: number; title: string; moduleIdx: number; kind: "regular" | "prereq"; pace: "standard" | "immersion" }>();
+  for (const m of db
+    .select({
+      topicId: schema.semesterModules.topicId,
+      semesterId: schema.semesterModules.semesterId,
+      idx: schema.semesterModules.idx,
+      kind: schema.semesterModules.kind,
+    })
+    .from(schema.semesterModules)
+    .all()) {
+    if (m.topicId === null) continue;
+    const sem = semById.get(m.semesterId);
+    if (sem) semByTopic.set(m.topicId, { id: m.semesterId, title: sem.title, moduleIdx: m.idx, kind: m.kind, pace: sem.pace });
+  }
   return db
     .select()
     .from(schema.topics)
@@ -225,18 +259,31 @@ export function listTopics(): TopicCard[] {
         .where(and(eq(schema.sessions.topicId, t.id), eq(schema.sessions.kind, "lesson"), sql`${schema.sessions.endedAt} is null`))
         .orderBy(desc(schema.sessions.id))
         .get();
+      const lastSummary = db
+        .select({ summary: schema.sessions.summary })
+        .from(schema.sessions)
+        .where(and(eq(schema.sessions.topicId, t.id), sql`${schema.sessions.summary} is not null`))
+        .orderBy(desc(schema.sessions.id))
+        .get();
+      const nextStep = lastSummary?.summary?.next?.trim() || null;
+      const sem = semByTopic.get(t.id) ?? null;
       return {
         id: t.id,
         title: t.title,
         goal: t.goal,
         kind: t.kind,
         repoPath: t.repoPath,
+        pace: sem?.pace === "immersion" ? "immersion" : t.pace,
+        preset: t.preset,
+        deadlineAt: t.deadlineAt,
         total: plan.length,
         mastered: plan.filter((n) => n.status === "mastered").length,
         learning: plan.filter((n) => n.status === "learning").length,
         due: plan.filter((n) => n.status !== "new" && n.dueAt !== null && n.dueAt <= now).length,
         openSessionId: open?.id ?? null,
+        nextStep,
         updatedAt: t.updatedAt,
+        semester: sem,
       };
     });
 }

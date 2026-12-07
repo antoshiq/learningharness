@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CheckTabs } from "@/components/CheckTabs";
 import { Markdown } from "@/components/Markdown";
 import { Badge, Button, Card, cx, Dots, Icon, inputClass, isSubmitKey, KeyHandler, LinkButton, Loading, Mark, Notice, Page, TopNav } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -146,6 +147,7 @@ export default function OralPage() {
       <TopNav tab="Устный экзамен" icon="chat" crumbs={topic ? [{ label: topic.title, href: `/topics/${topic.id}` }, { label: "Устный экзамен" }] : [{ label: "Устный экзамен" }]} busy={!!busy} />
       <KeyHandler onKey={(e) => isSubmitKey(e) && oral?.status === "active" && !busy && send()} />
       <Page narrow>
+        {!oral && <CheckTabs topicId={topic?.id ?? null} active="oral" hasPlan={(topic?.plan ?? 0) > 0} />}
         <h1 className="text-[26px] leading-tight font-normal text-bright">Устный экзамен{topic ? `: ${topic.title}` : ""}</h1>
         <p className="mt-1 mb-6 max-w-[64ch] text-muted">
           Экзаменатор задаёт вопросы вслух, ты отвечаешь голосом или текстом. Он уточняет, если ответ неполный, и не подсказывает. В конце — оценка по каждой идее;

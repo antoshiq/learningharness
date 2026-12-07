@@ -1,8 +1,9 @@
-// Hand-off of code into the sandbox page, which opens in a new tab so the
-// lesson stays where it was.
+// Hand-off of code into the sandbox: opens inline beside an active lesson
+// when a lesson side panel listens for it, otherwise opens /sandbox in a tab.
 import type { Language } from "./types";
 
 export const SANDBOX_INCOMING = "tutor.sandbox.incoming";
+export const INLINE_SANDBOX_EVENT = "tutor:inline-sandbox";
 
 export function sandboxLanguage(lang: string | undefined): Language | null {
   if (!lang) return null;
@@ -13,9 +14,18 @@ export function sandboxLanguage(lang: string | undefined): Language | null {
   return null;
 }
 
-export function openInSandbox(language: Language, code: string) {
+export function openInSandboxNewTab(language: Language, code: string) {
   try {
     localStorage.setItem(SANDBOX_INCOMING, JSON.stringify({ language, code, at: Date.now() }));
   } catch {}
   window.open("/sandbox?incoming=1", "_blank", "noopener");
+}
+
+export function openInSandbox(language: Language, code: string) {
+  if (typeof window !== "undefined") {
+    const ev = new CustomEvent(INLINE_SANDBOX_EVENT, { detail: { language, code }, cancelable: true });
+    window.dispatchEvent(ev);
+    if (ev.defaultPrevented) return;
+  }
+  openInSandboxNewTab(language, code);
 }

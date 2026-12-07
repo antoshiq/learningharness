@@ -8,10 +8,12 @@ import { rootSecretsFile, userSecretsFile } from "./paths";
 import { spentSince, startOfDay, tokensSince } from "./stats";
 import { currentUser, isMultiUser } from "./user-context";
 import {
+  PRACTICE_INTENSITIES,
   THEORY_DEPTHS,
   type AppConfig,
   type AppearancePref,
   type ModelSource,
+  type PracticeIntensity,
   type ProviderId,
   type RoleConfig,
   type TheoryDepth,
@@ -162,6 +164,12 @@ export function getTheoryDepth(): TheoryDepth {
   return (THEORY_DEPTHS as string[]).includes(v) ? (v as TheoryDepth) : "balanced";
 }
 
+/** How much practice and strict mastery verification lessons enforce. */
+export function getPracticeIntensity(): PracticeIntensity {
+  const v = getSetting<string>("practiceIntensity", "high");
+  return (PRACTICE_INTENSITIES as string[]).includes(v) ? (v as PracticeIntensity) : "high";
+}
+
 function sharedRoleProblem(role: RoleConfig): string | null {
   if (role.provider === "mock") return null;
   if (role.provider === "anthropic" && !rootApiKey("anthropic")) return "На сервере не задан ключ Anthropic";
@@ -199,6 +207,7 @@ export function getConfig(): AppConfig {
     spentToday: spentSince(todayStart),
     dailyGoal: getDailyGoal(),
     theoryDepth: getTheoryDepth(),
+    practiceIntensity: getPracticeIntensity(),
     appearance: getAppearance(),
   };
   if (isMultiUser() && u) {
@@ -263,6 +272,7 @@ export function updateConfig(patch: {
   dailyLimit?: number | null;
   dailyGoal?: number;
   theoryDepth?: TheoryDepth;
+  practiceIntensity?: PracticeIntensity;
   modelSource?: ModelSource;
   appearance?: AppearancePref;
 }) {
@@ -293,6 +303,10 @@ export function updateConfig(patch: {
   if (patch.theoryDepth !== undefined) {
     if (!THEORY_DEPTHS.includes(patch.theoryDepth)) throw new Error("Неизвестная глубина теории");
     setSetting("theoryDepth", patch.theoryDepth);
+  }
+  if (patch.practiceIntensity !== undefined) {
+    if (!PRACTICE_INTENSITIES.includes(patch.practiceIntensity)) throw new Error("Неизвестная интенсивность практики");
+    setSetting("practiceIntensity", patch.practiceIntensity);
   }
   if (patch.dailyGoal !== undefined) {
     const g = Math.round(Number(patch.dailyGoal));

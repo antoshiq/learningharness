@@ -212,6 +212,40 @@ export function openMistakes(topicId?: number): DrillItem[] {
   return items.slice(0, MISTAKES_LIMIT);
 }
 
+const TODAY_LIMIT = 50;
+
+/**
+ * Combined daily queue: scheduled FSRS review items first, followed by open
+ * mistakes that are not already in the review queue.
+ */
+export function todayQueue(
+  topicId?: number,
+  now = Date.now(),
+): { items: DrillItem[]; tutorOnly: TutorReview[]; counts: { review: number; mistakes: number } } {
+  const rev = reviewQueue(topicId, now);
+  const mistakes = openMistakes(topicId);
+  const seen = new Set<number>();
+  const items: DrillItem[] = [];
+  let reviewCount = 0;
+  let mistakeCount = 0;
+
+  for (const it of rev.items) {
+    if (seen.has(it.attemptId)) continue;
+    seen.add(it.attemptId);
+    items.push({ ...it, source: "review" });
+    reviewCount++;
+  }
+  for (const it of mistakes) {
+    if (items.length >= TODAY_LIMIT) break;
+    if (seen.has(it.attemptId)) continue;
+    seen.add(it.attemptId);
+    items.push({ ...it, source: "mistake" });
+    mistakeCount++;
+  }
+
+  return { items, tutorOnly: rev.tutorOnly, counts: { review: reviewCount, mistakes: mistakeCount } };
+}
+
 /**
  * Grade one practice answer and move the review schedule (the idea's, and the
  * card's own). Checkable kinds are graded here from what the browser ran;

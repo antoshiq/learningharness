@@ -1,13 +1,15 @@
 import type { AnswerPayload, SelfGrade } from "@/lib/types";
 import { handle, json } from "@/server/http";
-import { openMistakes, recordDrill, reviewQueue } from "@/server/practice";
+import { openMistakes, recordDrill, reviewQueue, todayQueue } from "@/server/practice";
 
-/** GET ?mode=review|mistakes[&topic=ID]: the questions to practise now. */
+/** GET ?mode=today|review|mistakes[&topic=ID]: the questions to practise now. */
 export const GET = (req: Request) =>
   handle(() => {
     const url = new URL(req.url);
     const topic = Number(url.searchParams.get("topic")) || undefined;
-    if (url.searchParams.get("mode") === "mistakes") return json({ items: openMistakes(topic), tutorOnly: [] });
+    const mode = url.searchParams.get("mode");
+    if (mode === "mistakes") return json({ items: openMistakes(topic), tutorOnly: [] });
+    if (mode === "today") return json(todayQueue(topic));
     return json(reviewQueue(topic));
   });
 

@@ -105,7 +105,8 @@ test("an oral exam on a module, answered in text", async () => {
   await page.goto(semesterUrl);
   const row = page.getByRole("listitem").filter({ hasText: "Множества и отображения" });
   await row.getByRole("link", { name: "Модуль", exact: true }).click();
-  await page.getByRole("link", { name: /Устный экзамен/ }).click();
+  await page.getByRole("button", { name: "Проверить себя" }).click();
+  await page.getByRole("menuitem", { name: /Устный экзамен/ }).click();
   await page.getByRole("button", { name: /Начать экзамен/ }).click();
   for (const a of ["Множество — совокупность объектов.", "Объединение содержит элементы обоих множеств."]) {
     await page.getByPlaceholder(/Говорить|Твой ответ/).fill(a);

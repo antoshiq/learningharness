@@ -30,6 +30,13 @@ export function mockProvider(): LlmProvider {
         }
         // Quick overview: pick files, write the overview, open a thesis.
         if (req.system.startsWith("Ты помогаешь разобраться в проекте")) return done([say('["README.md"]')]);
+        if (req.system.startsWith("Ты составляешь «Карту 80/20»")) {
+          return done([
+            say(
+              "## Зачем это нужно\n(тест) Карта 80/20 даёт быстрый каркас темы до глубокого погружения.\n\n## Скелет темы (правило 80/20)\n1. **Сложение** — объединение величин.\n2. **Функции** — переиспользуемые правила преобразования.\n\n## Как всё связано\n```mermaid\nflowchart LR\n  A[\"База\"] --> B[\"Применение\"]\n```\n\n## Главные ловушки\n- Путать определение с примером.\n\n## Маршрут погружения\nСначала холодный срез, затем интенсив и защита по Фейнману.",
+            ),
+          ]);
+        }
         if (req.system.startsWith("Ты составляешь краткий экскурс")) {
           return done([
             say(

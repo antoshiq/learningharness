@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { FilePicker, type PickedFile } from "@/components/FilePicker";
 import { Markdown } from "@/components/Markdown";
-import { Badge, Button, Card, cx, Dots, Field, Icon, inputClass, isSubmitKey, Kbd, KeyHandler, Notice, Page, PanelTitle, Segmented, TopNav, type IconName } from "@/components/ui";
+import { Badge, Button, Card, cx, Dots, Field, Icon, inputClass, isSubmitKey, Kbd, KeyHandler, Notice, Page, PanelTitle, SectionTabs, Segmented, TopNav, type IconName } from "@/components/ui";
 import { api, formatDate, streamPost } from "@/lib/api";
 import { BRIEF_KIND_LABEL, DEPTH_LABEL } from "@/lib/brief";
 
@@ -117,6 +117,13 @@ export default function BriefPage() {
               submit();
             }
           }}
+        />
+        <SectionTabs
+          items={[
+            { href: "/brief", label: "Быстрый экскурс", icon: "compass", active: true },
+            { href: "/ask", label: "Вопрос к проекту", icon: "chat", active: false },
+            { href: "/sandbox", label: "Песочница", icon: "play", active: false },
+          ]}
         />
         <h1 className="text-[26px] leading-tight font-normal text-bright">Быстрый экскурс</h1>
         <p className="mt-1 mb-6 max-w-[64ch] text-muted">

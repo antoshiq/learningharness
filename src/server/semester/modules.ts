@@ -461,6 +461,7 @@ export function topicSemester(moduleId: number | null) {
   return {
     semesterId: sem.id,
     semesterTitle: sem.title,
+    pace: sem.pace,
     moduleId: m.id,
     moduleIdx: m.idx,
     kind: m.kind,

@@ -57,6 +57,67 @@ export async function makeCards(from: { briefId: number } | { topicId: number },
   return { topicId, added: questions.length };
 }
 
+/** Generate targeted FSRS cards directly from a finished session's weak spots and mistakes. */
+export async function makeSessionCards(sessionId: number, count = 4): Promise<{ topicId: number; added: number }> {
+  const db = getDb();
+  const session = db.select().from(schema.sessions).where(eq(schema.sessions.id, sessionId)).get();
+  if (!session || session.topicId == null) throw new Error("Сессия не найдена");
+  const topic = db.select().from(schema.topics).where(eq(schema.topics.id, session.topicId)).get();
+  if (!topic) throw new Error("Тема не найдена");
+
+  const attempts = db.select().from(schema.attempts).where(eq(schema.attempts.sessionId, sessionId)).all();
+  const wrongOnes = attempts.filter((a) => a.outcome === "wrong" || a.outcome === "partial");
+  const plan = planView(db, topic.id);
+  const keys = new Set(plan.map((n) => n.key));
+
+  const lines: string[] = [`Тема: «${topic.title}».`];
+  if (session.summary?.weak?.length) lines.push(`Слабые места сессии: ${session.summary.weak.join("; ")}.`);
+  if (session.summary?.learned?.length) lines.push(`Изучено в сессии: ${session.summary.learned.join("; ")}.`);
+  if (wrongOnes.length) {
+    lines.push("Ошибки ученика в этой сессии:");
+    for (const a of wrongOnes.slice(0, 8)) {
+      lines.push(`- [${a.nodeKey ?? "общее"}] ${a.question.prompt.slice(0, 220)}${a.misconception ? ` (причина: ${a.misconception})` : ""}`);
+    }
+  }
+  if (plan.length) {
+    lines.push(`Идеи плана (node_key — название): ${plan.map((n) => `${n.key} — ${n.title}`).join("; ")}`);
+  }
+
+  const targetCount = Math.max(2, Math.min(8, Math.round(count)));
+  const r = await chatAs("strong", "cards", sessionId, {
+    system: CARDS_SYSTEM,
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `${lines.join("\n")}\n\nСделай ${targetCount} точечных карточек для закрепления именно слабых мест и ключевых идей этой сессии (в новых формулировках).`,
+          },
+        ],
+      },
+    ],
+    maxTokens: 8000,
+  });
+  const questions = parseQuestions(r.content.filter(isText).map((b) => b.text).join(""), "review", keys).slice(0, targetCount);
+  if (!questions.length) throw new Error("Модель не вернула подходящих карточек. Попробуй ещё раз.");
+  const now = Date.now();
+  db.insert(schema.cards)
+    .values(
+      questions.map((q) => ({
+        topicId: topic.id,
+        briefId: null,
+        nodeKey: q.node_key ?? null,
+        origin: "notes" as const,
+        question: q,
+        dueAt: now,
+        createdAt: now,
+      })),
+    )
+    .run();
+  return { topicId: topic.id, added: questions.length };
+}
+
 export function topicCards(topicId: number): CardRow[] {
   return getDb().select().from(schema.cards).where(eq(schema.cards.topicId, topicId)).orderBy(asc(schema.cards.dueAt)).all();
 }

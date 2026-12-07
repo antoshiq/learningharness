@@ -429,6 +429,8 @@ export function briefToTopic(id: number): number {
       repoPath: repoDir,
       repoMap: repoDir && b.kind === "repo" ? b.text : null,
       brief: b.text,
+      pace: "immersion",
+      preset: "evening",
       createdAt: now,
       updatedAt: now,
     })

@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createSdkMcpServer, query, tool, type Options, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { eq } from "drizzle-orm";
-import { getRoles, getTheoryDepth, isUsingSharedModel } from "../config";
+import { getPracticeIntensity, getRoles, getTheoryDepth, isUsingSharedModel } from "../config";
 import { getDb, schema } from "../db";
 import type { PendingState } from "../db/schema";
 import { withCliSlot } from "../llm/cli";
@@ -34,6 +34,7 @@ import { DATA_DIR } from "../paths";
 import type { StreamEvent } from "@/lib/types";
 import { compactMessagesForLlm } from "./context";
 import { systemPrompt } from "./prompts";
+import { topicEffectivePace } from "./state";
 import { executeToolAsync, semesterBookIds, toolShapes } from "./tools";
 
 const SERVER = "tutor";
@@ -275,7 +276,14 @@ async function attempt(sessionId: number, cc: { sessionId: string; sent: number 
   const q = query({
     prompt: renderPrompt(cc ? history : compactMessagesForLlm(history), cc?.sent ?? 0),
     options: {
-      ...baseOptions(model, systemPrompt(session.kind, topic.kind, getTheoryDepth()) + ENV_NOTE),
+      ...baseOptions(
+        model,
+        systemPrompt(session.kind, topic.kind, getTheoryDepth(), {
+          ...topicEffectivePace(db, topic),
+          practiceIntensity: getPracticeIntensity(),
+          sessionGoal: session.goal,
+        }) + ENV_NOTE,
+      ),
       ...(cc ? { resume: cc.sessionId } : {}),
       mcpServers: { [SERVER]: server },
       allowedTools: specs.map((s) => `mcp__${SERVER}__${s.name}`),

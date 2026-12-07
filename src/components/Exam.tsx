@@ -92,6 +92,8 @@ export function Exam({
   const [finished, setFinished] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [cardBusy, setCardBusy] = useState(false);
+  const [cardsAdded, setCardsAdded] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [seeds] = useState(() => items.map(() => Math.floor(Math.random() * 2 ** 31)));
 
@@ -288,11 +290,36 @@ export function Exam({
             </details>
           )}
           {after}
+          {cardsAdded !== null && (
+            <Notice tone="ok">
+              Добавлено карточек в FSRS: {cardsAdded}. Они придут в «Повторение на сегодня» по расписанию, чтобы материал не выветрился.
+            </Notice>
+          )}
           <div className="flex flex-wrap gap-2">
             {wrong.length > 0 && (
-              <LinkButton href={topicId ? `/mistakes?topic=${topicId}` : "/mistakes"} variant={after ? "secondary" : "primary"}>
-                <Icon name="target" /> Работа над ошибками
+              <LinkButton href={topicId ? `/review?view=mistakes&topic=${topicId}` : "/review?view=mistakes"} variant={after ? "secondary" : "primary"}>
+                <Icon name="target" /> Разобрать ошибки
               </LinkButton>
+            )}
+            {topicId && cardsAdded === null && (
+              <Button
+                variant="secondary"
+                disabled={cardBusy}
+                onClick={async () => {
+                  setCardBusy(true);
+                  setError(null);
+                  try {
+                    const r = await api<{ added: number }>(`/api/topics/${topicId}/cards`, { body: { count: 8 } });
+                    setCardsAdded(r.added);
+                    notifyChanged();
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : String(e));
+                  }
+                  setCardBusy(false);
+                }}
+              >
+                <Icon name="cards" /> {cardBusy ? "Создаю карточки…" : "Закрепить карточками в FSRS"}
+              </Button>
             )}
             {onRestart && (
               <Button onClick={onRestart}>

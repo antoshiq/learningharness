@@ -69,6 +69,7 @@ const ICONS = {
   contrast: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 1.5v13M8 4h4M8 7h5.5M8 10h5M8 13h2.5",
   keyboard: "M1.5 4h13v8h-13zM4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6",
   cap: "M1 6l7-3 7 3-7 3-7-3zM4 7.3v3.4c1.1 1.1 2.5 1.8 4 1.8s2.9-.7 4-1.8V7.3M15 6v4.5",
+  home: "M2.5 7.5L8 2.5l5.5 5M4 6.5v6.5a.5.5 0 0 0 .5.5h7a.5.5 0 0 0 .5-.5V6.5",
 } as const;
 export type IconName = keyof typeof ICONS;
 
@@ -528,6 +529,29 @@ export function TopNav({
         </button>
       </footer>
     </>
+  );
+}
+
+/** Quiet sub-navigation tabs linking pages that live inside one top-level section. */
+export function SectionTabs({ items }: { items: { href: string; label: string; icon?: IconName; active: boolean; badge?: number }[] }) {
+  return (
+    <nav className="mb-5 flex gap-1 overflow-x-auto border-b border-border" aria-label="Подразделы">
+      {items.map((item) => (
+        <Link
+          key={item.href}
+          href={item.href}
+          aria-current={item.active ? "page" : undefined}
+          className={cx(
+            "-mb-px flex min-h-9 shrink-0 items-center gap-1.5 border-b px-3 text-[13px] whitespace-nowrap transition-colors",
+            item.active ? "border-accent font-medium text-bright" : "border-transparent text-muted hover:text-bright",
+          )}
+        >
+          {item.icon && <Icon name={item.icon} size={14} className={item.active ? "text-accent" : ""} />}
+          <span>{item.label}</span>
+          {!!item.badge && item.badge > 0 && <Count n={item.badge} active={item.active} />}
+        </Link>
+      ))}
+    </nav>
   );
 }
 

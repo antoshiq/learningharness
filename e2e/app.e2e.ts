@@ -150,7 +150,8 @@ test("exam over a topic shows results per idea", async () => {
   await page.goto("/");
   await page.getByRole("link", { name: "Обзор" }).first().click();
   await expect(page).toHaveURL(/\/topics\/\d+$/);
-  await page.getByRole("link", { name: "Экзамен" }).click();
+  await page.getByRole("button", { name: "Проверить себя" }).click();
+  await page.getByRole("menuitem", { name: /^Экзамен/ }).click();
   await page.getByRole("button", { name: "10 вопросов" }).click();
   await page.getByRole("button", { name: "Без таймера" }).click();
   await page.getByRole("button", { name: "Начать экзамен" }).click();
@@ -215,6 +216,7 @@ test("new topic with attached files: the tutor gets them as materials", async ()
   await expect(page).toHaveURL(/\/topics\/\d+$/);
   await expect(page.getByRole("heading", { name: "лекция-пределы" })).toBeVisible();
 
+  await page.getByRole("tab", { name: /База знаний/ }).click();
   await page.getByRole("tab", { name: /Материалы/ }).click();
   await expect(page.getByText("лекция-пределы.md")).toBeVisible();
   await page.locator('input[type="file"]').setInputFiles({ name: "задачи.txt", mimeType: "text/plain", buffer: Buffer.from("Найти предел 1/n.") });
@@ -231,6 +233,7 @@ test("quick overview from attached files carries them into the topic", async () 
   await expect(page.getByRole("heading", { name: "ряды", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Учить это подробно" }).click();
   await expect(page).toHaveURL(/\/topics\/\d+$/);
+  await page.getByRole("tab", { name: /База знаний/ }).click();
   await page.getByRole("tab", { name: /Материалы/ }).click();
   await expect(page.getByText("ряды.md")).toBeVisible();
 });
@@ -253,7 +256,8 @@ test("diagrams render and code opens in the sandbox", async () => {
 test("explain in your own words: review, follow-up, done", async () => {
   await page.goto("/");
   await page.getByRole("link", { name: "Обзор" }).first().click();
-  await page.getByRole("link", { name: "Объясни своими словами" }).click();
+  await page.getByRole("button", { name: "Проверить себя" }).click();
+  await page.getByRole("menuitem", { name: /Объясни своими словами/ }).click();
   await expect(page).toHaveURL(/\/explain\?topic=\d+/);
   await page.getByLabel("Объяснение").waitFor();
   if (await page.getByLabel("Что объясняешь").isVisible()) await page.getByLabel("Что объясняешь").fill("сложение");
@@ -385,4 +389,103 @@ test("switches between the minimal and the classic look, and keeps the choice", 
   await expect(page.getByText("тестовая модель")).toBeVisible();
   await page.getByRole("group", { name: "Вид" }).getByRole("button", { name: "Минималистичный" }).click();
   await expect(html).toHaveAttribute("data-ui", "minimal");
+});
+
+test("MIT deep immersion: generates 80/20 map, unified review/mistakes tabs, and unified check hub", async () => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Новая тема" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Что будем изучать?" });
+  await dialog.getByPlaceholder("Рекурсия в Python").fill("Docker основы");
+  await dialog.getByRole("button", { name: /За ночь/ }).click();
+  await dialog.getByRole("button", { name: "Создать тему" }).click();
+  await expect(page).toHaveURL(/\/topics\/\d+$/);
+  const topicUrl = page.url();
+  const topicId = /\d+$/.exec(topicUrl)![0];
+
+  // Phase 1: generate 80/20 Pareto map
+  await expect(page.getByText("Погружение MIT")).toBeVisible();
+  await page.getByRole("button", { name: /Собрать карту 80\/20/ }).click();
+  await expect(page.getByText("Скелет темы (правило 80/20)")).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator(".mermaid-diagram svg")).toBeVisible({ timeout: 20_000 });
+  // Stepper advances to Phase 2 (Холодный срез)
+  await expect(page.getByText("2. Холодный срез")).toBeVisible();
+
+  // Unified /check hub switches cleanly across all formats
+  await page.goto(`/check?topic=${topicId}`);
+  await expect(page.getByRole("heading", { name: /Проверить себя/ })).toBeVisible();
+  await page.getByRole("link", { name: /Фильтр Фейнмана/ }).click();
+  await expect(page).toHaveURL(new RegExp(`/explain\\?topic=${topicId}`));
+  await expect(page.getByRole("link", { name: "Тест" })).toBeVisible();
+
+  // Unified /review page has in-page mistakes tab
+  await page.goto("/review");
+  await page.getByRole("tab", { name: /Список ошибок/ }).click();
+  await expect(page.getByRole("heading", { name: "Список ошибок" })).toBeVisible();
+});
+
+test("right-hand AI lesson assistant, active recall blur mode, and drill sprint", async () => {
+  // Open the Docker topic created above, verify Active Recall blur mode on its 80/20 map
+  await page.goto("/");
+  await page.locator("main").getByRole("link", { name: /Docker основы/ }).first().click();
+  await expect(page).toHaveURL(/\/topics\/\d+$/);
+  const topicUrl = page.url();
+
+  await page.getByRole("button", { name: /Открыть карту 80\/20/ }).click();
+  await page.getByRole("button", { name: "Режим самопроверки" }).click();
+  await expect(page.locator(".recall-mode")).toBeVisible();
+  const maskedStrong = page.locator(".recall-mode strong").first();
+  await maskedStrong.click();
+  await expect(maskedStrong).toHaveClass(/recall-revealed/);
+
+  // Start an intensive session and open the docked right-hand AI assistant beside the lesson
+  await page.getByRole("button", { name: /Пройти холодный срез|Начать интенсив|Новый урок|Начать/ }).first().click();
+  await page.getByRole("dialog").getByRole("button", { name: "Начать" }).click();
+  await expect(page).toHaveURL(/\/session\/\d+$/);
+  await expect(page.getByRole("radio").first()).toBeVisible();
+
+  // Open side AI assistant via top bar button (docked beside lesson on desktop)
+  await page.getByRole("button", { name: /Помощник/ }).first().click();
+  const aside = page.locator("aside[aria-label='Помощник по уроку']");
+  await expect(aside).toBeVisible();
+  // Open question -> spoiler shield is active
+  await expect(aside.getByText("Без спойлеров")).toBeVisible();
+  // Click quick chip and verify reply renders side-by-side without hiding the question
+  await aside.getByRole("button", { name: "Объясни проще" }).click();
+  await expect(aside.getByText("(тест) Короткий ответ на боковой вопрос.")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("radio").first()).toBeVisible();
+  // Park the assistant reply in 1 click
+  await aside.getByRole("button", { name: "На парковку" }).first().click();
+  await expect(aside.getByText("✓ Сохранено на парковку")).toBeVisible();
+  // Switch right-hand panel to inline Sandbox tab without leaving the lesson
+  await aside.getByRole("tab", { name: "Песочница" }).click();
+  await expect(aside.getByRole("button", { name: "Запустить" })).toBeVisible();
+  // Quote sandbox code straight back into the assistant tab
+  await aside.getByRole("button", { name: "Спросить про код" }).click();
+  await expect(aside.getByText("Фрагмент из урока")).toBeVisible();
+  // Close panel via Ctrl+.
+  await page.keyboard.press("Control+.");
+  await expect(aside).toBeHidden();
+
+  // Live daily-goal pill in top bar + Zen / Focus mode toggle
+  await expect(page.locator("a[href='/stats']").filter({ hasText: /\d+\/\d+/ }).first()).toBeVisible();
+  await page.getByRole("button", { name: /Фокус/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-zen", "true");
+  await page.getByRole("button", { name: "Выйти из фокуса" }).click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-zen", "true");
+
+  // Topic page has merged "Шпаргалка" tab under "База знаний"
+  await page.goto(topicUrl);
+  await page.getByRole("tab", { name: /База знаний/ }).click();
+  await expect(page.getByRole("tab", { name: "Шпаргалка" })).toBeVisible();
+
+  // Stats page shows human-friendly weekly digest
+  await page.goto("/stats");
+  await expect(page.getByRole("heading", { name: "Итоги последних 7 дней" })).toBeVisible();
+
+  // First topic ("Арифметика") already has a plan; test 1-click "Набить руку" drill sprint from its Plan tab
+  await page.goto("/");
+  await page.locator("main").getByRole("link", { name: /Арифметика/ }).first().click();
+  await page.getByRole("button", { name: "Набить руку" }).first().click();
+  await expect(page).toHaveURL(/\/session\/\d+$/);
+  await expect(page.getByText(/Решено \d+ из 7/)).toBeVisible({ timeout: 15_000 });
 });

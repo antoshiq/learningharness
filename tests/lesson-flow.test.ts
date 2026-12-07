@@ -109,6 +109,8 @@ describe("lesson flow", () => {
   });
 
   it("free answers are graded by the model and schedule a review; review sessions need due nodes", async () => {
+    const { updateConfig } = await import("@/server/config");
+    updateConfig({ practiceIntensity: "balanced" });
     const db = dbmod.getDb();
     const now = Date.now();
     const topic = db
@@ -132,7 +134,8 @@ describe("lesson flow", () => {
     await turn(id, { type: "answer", attemptId: freeId, answer: { text: "Чтобы не повторять код", thinking: "вроде так" } });
 
     view = sessions.getSessionView(id)!;
-    expect(view.plan.map((n) => n.status)).toEqual(["mastered", "mastered", "mastered"]);
+    // plan[1] was solved with a hint (hintsUsed: 1), so strict mastery keeps it in "learning" instead of "mastered".
+    expect(view.plan.map((n) => n.status)).toEqual(["mastered", "learning", "mastered"]);
     const free = db.select().from(dbmod.schema.attempts).all().find((a) => a.id === freeId)!;
     expect(free.autoGraded).toBe(false);
     expect(free.outcome).toBe("correct");
@@ -144,7 +147,8 @@ describe("lesson flow", () => {
     // Once a node is due, it can.
     db.update(dbmod.schema.nodes).set({ dueAt: Date.now() - 1000 }).run();
     expect(sessions.createSession({ topicId: topic.id, kind: "review" })).toBeGreaterThan(0);
-    expect(sessions.listTopics().find((t) => t.id === topic.id)).toMatchObject({ total: 3, mastered: 3, due: 3 });
+    expect(sessions.listTopics().find((t) => t.id === topic.id)).toMatchObject({ total: 3, mastered: 2, due: 3 });
+    updateConfig({ practiceIntensity: "high" });
   });
 
   it("theory steps: «Объясни подробнее» sets an open question aside, «Дальше» continues", async () => {

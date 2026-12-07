@@ -4,7 +4,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { getDb, schema } from "../db";
 import type { Db } from "../db";
-import { getRoles, getTheoryDepth } from "../config";
+import { getPracticeIntensity, getRoles, getTheoryDepth } from "../config";
 import { chatAs } from "../llm";
 import { isToolUse, type Block, type ChatMsg, type ToolResultBlock } from "../llm/types";
 import { applyAttempt } from "../mastery";
@@ -14,6 +14,7 @@ import { gradeAuto, normalizeOutput } from "@/lib/grading";
 import type { AnswerPayload, Outcome, Question, SessionSummary, StreamEvent, TurnInput } from "@/lib/types";
 import { compactMessagesForLlm } from "./context";
 import { systemPrompt } from "./prompts";
+import { topicEffectivePace } from "./state";
 import { initialState, planStateText, planView, STATE_PREFIX, SYSTEM_PREFIX } from "./state";
 import { executeToolAsync, semesterBookIds, toolDefs } from "./tools";
 import { runClaudeCodeTurn } from "./claude-code";
@@ -236,7 +237,11 @@ export async function runTurn(sessionId: number, input: TurnInput, emit: (e: Str
 
       let streamed = false;
       const result = await chatAs("strong", session.kind, sessionId, {
-        system: systemPrompt(session.kind, topic.kind, getTheoryDepth()),
+        system: systemPrompt(session.kind, topic.kind, getTheoryDepth(), {
+          ...topicEffectivePace(db, topic),
+          practiceIntensity: getPracticeIntensity(),
+          sessionGoal: session.goal,
+        }),
         messages: compactMessagesForLlm(session.messages),
         tools: toolDefs(topic.kind, semesterBookIds(db, topic).length > 0),
         signal: ac.signal,

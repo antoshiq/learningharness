@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CodeEditor } from "@/components/CodeEditor";
 import { EditorPrefsButtons, toolButton } from "@/components/EditorTools";
 import { Markdown } from "@/components/Markdown";
-import { Badge, Button, cx, Dots, Icon, inputClass, isSubmitKey, Kbd, KeyHandler, Page, Segmented, Sheet, StatusItem, TopNav } from "@/components/ui";
+import { Badge, Button, cx, Dots, Icon, inputClass, isSubmitKey, Kbd, KeyHandler, Page, SectionTabs, Segmented, Sheet, StatusItem, TopNav } from "@/components/ui";
 import { formatDate, streamPost } from "@/lib/api";
 import { runSandbox, stopSandbox, type RunOutcome } from "@/lib/runner";
 import { SANDBOX_INCOMING } from "@/lib/sandbox";
@@ -296,6 +296,13 @@ export default function SandboxPage() {
               setSavedOpen(true);
             }
           }}
+        />
+        <SectionTabs
+          items={[
+            { href: "/brief", label: "Быстрый экскурс", icon: "compass", active: false },
+            { href: "/ask", label: "Вопрос к проекту", icon: "chat", active: false },
+            { href: "/sandbox", label: "Песочница", icon: "play", active: true },
+          ]}
         />
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <h1 className="mr-2 text-[22px] leading-tight font-normal text-bright">Песочница</h1>

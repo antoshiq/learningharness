@@ -4,7 +4,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { LEVELS } from "@/lib/semester";
 import { deleteBook, ocrBook, outlineBook, storeBook } from "../books";
 import { getDb, schema } from "../db";
-import type { BookRole, ProgramSection, SemesterLevel } from "../db/schema";
+import type { BookRole, ProgramSection, SemesterLevel, StudyPace } from "../db/schema";
 import { isJobRunning, startJob } from "../jobs";
 import { startOfDay } from "../stats";
 import { gradeOf, GRADE_WEIGHTS } from "@/lib/semester";
@@ -24,6 +24,7 @@ export interface SemesterInput {
   weeks?: number;
   hoursPerWeek?: number;
   startDate?: string;
+  pace?: StudyPace;
 }
 
 function checkInput(input: SemesterInput) {
@@ -40,7 +41,8 @@ function checkInput(input: SemesterInput) {
     if (!m) throw new Error("Некорректная дата начала");
     startDate = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
   }
-  return { request, level, goal: (input.goal ?? "").trim().slice(0, 500), weeks, hoursPerWeek, startDate };
+  const pace: StudyPace = input.pace === "immersion" ? "immersion" : "standard";
+  return { request, level, goal: (input.goal ?? "").trim().slice(0, 500), weeks, hoursPerWeek, startDate, pace };
 }
 
 /** A new semester waiting for its books; preparation starts with startPreparation. */
@@ -62,6 +64,7 @@ export function updateSemester(id: number, input: SemesterInput & { title?: stri
     weeks: input.weeks ?? sem.weeks,
     hoursPerWeek: input.hoursPerWeek ?? sem.hoursPerWeek,
     startDate: input.startDate,
+    pace: input.pace ?? sem.pace,
   });
   const title = input.title !== undefined ? input.title.trim().slice(0, 160) || sem.title : sem.title;
   getDb()
@@ -495,6 +498,7 @@ export interface SemesterView {
   startedAt: number | null;
   finishedAt: number | null;
   pausedAt: number | null;
+  studyPace: StudyPace;
   active: ActiveInfo | null;
 }
 
@@ -550,6 +554,7 @@ export function getSemesterView(id: number): SemesterView {
     startedAt: s.startedAt,
     finishedAt: s.finishedAt,
     pausedAt: s.pausedAt,
+    studyPace: s.pace,
     active: s.status === "active" || s.status === "finished" ? activeInfo(id, modules) : null,
   };
 }
@@ -625,9 +630,13 @@ function activeInfo(id: number, modules: ModuleView[]): ActiveInfo {
     if (midterm.available && !midterm.passed) today.push({ kind: "midterm", title: "Промежуточный экзамен", href: `/semester/${id}/exam?kind=midterm` });
     if (open?.topicId) {
       if (open.kind === "prereq" && !open.checkpoint?.tries) today.push({ kind: "placement", title: "Входной тест", href: `/semester/${id}/exam?kind=placement&module=${open.id}` });
-      else if (open.ideas && open.ideas.total > 0 && open.ideas.checked === open.ideas.total && !open.checkpoint?.nextTryAt)
+      else if (open.ideas && open.ideas.total > 0 && open.ideas.checked === open.ideas.total && !open.checkpoint?.nextTryAt) {
+        const needFeynman = sem.pace === "immersion" && open.ideas.explained < Math.min(2, open.ideas.total);
+        if (needFeynman) {
+          today.push({ kind: "learn", title: `Фейнман перед контрольной: ${open.title}`, href: `/check?topic=${open.topicId}&mode=feynman` });
+        }
         today.push({ kind: "checkpoint", title: `Контрольная: ${open.title}`, href: `/semester/${id}/exam?kind=checkpoint&module=${open.id}` });
-      else today.push({ kind: "learn", title: `${open.openSessionId ? "Продолжить урок" : "Урок"}: ${open.title}`, href: open.openSessionId ? `/session/${open.openSessionId}` : `/topics/${open.topicId}?start=lesson` });
+      } else today.push({ kind: "learn", title: `${open.openSessionId ? "Продолжить урок" : sem.pace === "immersion" ? "Интенсив" : "Урок"}: ${open.title}`, href: open.openSessionId ? `/session/${open.openSessionId}` : `/topics/${open.topicId}?start=lesson` });
     }
     const due = reviewQueue().items.length;
     if (due) today.push({ kind: "review", title: `Повторение: ${due}`, href: "/review" });
@@ -668,6 +677,7 @@ export interface SemesterCard {
   id: number;
   title: string;
   level: SemesterLevel;
+  studyPace: StudyPace;
   status: SemesterView["status"];
   modules: number;
   passed: number;
@@ -684,7 +694,7 @@ export function listSemesters(): SemesterCard[] {
     .all()
     .map((s) => {
       const mods = db.select({ passedAt: schema.semesterModules.passedAt }).from(schema.semesterModules).where(eq(schema.semesterModules.semesterId, s.id)).all();
-      return { id: s.id, title: s.title, level: s.level, status: s.status, modules: mods.length, passed: mods.filter((m) => m.passedAt).length, weeks: s.weeks, startDate: s.startDate };
+      return { id: s.id, title: s.title, level: s.level, studyPace: s.pace, status: s.status, modules: mods.length, passed: mods.filter((m) => m.passedAt).length, weeks: s.weeks, startDate: s.startDate };
     });
 }
 
@@ -706,6 +716,7 @@ export interface SemesterBrief {
   week: number;
   weeks: number;
   pace: ActiveInfo["calendar"]["pace"];
+  studyPace: StudyPace;
   progress: number;
   today: TodayTask[];
 }
@@ -720,7 +731,7 @@ export function activeSemesters(): SemesterBrief[] {
     .map((r) => {
       const v = getSemesterView(r.id);
       const a = v.active!;
-      return { id: v.id, title: v.title, week: a.calendar.currentWeek, weeks: v.weeks, pace: a.calendar.pace, progress: a.progress, today: a.today };
+      return { id: v.id, title: v.title, week: a.calendar.currentWeek, weeks: v.weeks, pace: a.calendar.pace, studyPace: v.studyPace, progress: a.progress, today: a.today };
     });
 }
 

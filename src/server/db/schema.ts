@@ -8,6 +8,9 @@ export const settings = sqliteTable("settings", {
   value: text("value", { mode: "json" }).notNull(),
 });
 
+export type StudyPace = "standard" | "immersion";
+export type ImmersionPreset = "evening" | "night" | "weekend" | "deadline";
+
 export const topics = sqliteTable("topics", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   title: text("title").notNull(),
@@ -17,6 +20,12 @@ export const topics = sqliteTable("topics", {
   repoMap: text("repo_map"),
   /** Set when the topic is a module of a semester: lessons then follow its program and books. */
   semesterModuleId: integer("semester_module_id"),
+  /** standard = classic calm pace; immersion = 5-phase MIT deep immersion pipeline. */
+  pace: text("pace").$type<StudyPace>().notNull().default("standard"),
+  /** Timebox preset for immersion topics (evening, night, weekend, deadline). */
+  preset: text("preset").$type<ImmersionPreset | null>(),
+  /** Optional target exam/completion date (ms since epoch). */
+  deadlineAt: integer("deadline_at"),
   /** Cheat sheet written by the tutor from what was learned (Markdown). */
   notes: text("notes"),
   /** The quick overview the learner read before starting this topic (Markdown). */
@@ -393,6 +402,8 @@ export const semesters = sqliteTable("semesters", {
   finishedAt: integer("finished_at"),
   /** Set while the semester is frozen (holiday, illness): the calendar stands still. */
   pausedAt: integer("paused_at"),
+  /** standard = classic weekly pace; immersion = MIT 5-phase deep immersion per module. */
+  pace: text("pace").$type<StudyPace>().notNull().default("standard"),
 });
 
 export const semesterModules = sqliteTable(

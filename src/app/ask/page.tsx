@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AskChat } from "@/components/AskChat";
-import { Card, cx, Field, Icon, inputClass, Page, PanelTitle, TopNav } from "@/components/ui";
+import { Card, cx, Field, Icon, inputClass, Page, PanelTitle, SectionTabs, TopNav } from "@/components/ui";
 import { api, formatDate } from "@/lib/api";
 
 interface Row {
@@ -32,6 +32,13 @@ export default function AskPage() {
     <>
       <TopNav tab="Вопрос к проекту" icon="chat" crumbs={[{ label: "Вопрос к проекту" }]} />
       <Page narrow>
+        <SectionTabs
+          items={[
+            { href: "/brief", label: "Быстрый экскурс", icon: "compass", active: false },
+            { href: "/ask", label: "Вопрос к проекту", icon: "chat", active: true },
+            { href: "/sandbox", label: "Песочница", icon: "play", active: false },
+          ]}
+        />
         <h1 className="text-[26px] leading-tight font-normal text-bright">Вопрос к проекту</h1>
         <p className="mt-1 mb-6 max-w-[64ch] text-muted">
           Спроси что угодно о коде: где что находится, как работает, что сломается при изменении. Ответ со ссылками на файлы и строки. Подходит папка на компьютере или публичный

@@ -138,6 +138,30 @@ function ModuleRow({ s, m, onChange }: { s: SemesterView; m: ModuleView; onChang
       {m.prepared && m.ideas && m.ideas.total > 0 && (
         <div className="space-y-2 pl-8">
           <Cells total={m.ideas.total} mastered={m.ideas.checked} learning={m.ideas.studied - m.ideas.checked} />
+          {s.studyPace === "immersion" && m.status === "open" && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+              <span className={cx("rounded-sm border px-1.5 py-0.5", m.ideas.checked >= Math.ceil(m.ideas.total * 0.7) ? "border-ok/40 text-ok" : "border-accent text-accent")}>
+                1. Интенсив {m.ideas.checked}/{m.ideas.total}
+              </span>
+              <span>→</span>
+              <Link
+                href={`/explain?topic=${m.topicId}`}
+                className={cx(
+                  "rounded-sm border px-1.5 py-0.5 hover:border-accent hover:text-accent",
+                  m.ideas.explained >= Math.min(2, m.ideas.total) ? "border-ok/40 text-ok" : "border-border",
+                )}
+              >
+                2. Фейнман {m.ideas.explained}/{Math.min(2, m.ideas.total)}
+              </Link>
+              <span>→</span>
+              <Link
+                href={examHref(s, m)}
+                className={cx("rounded-sm border px-1.5 py-0.5 hover:border-accent hover:text-accent", m.credit ? "border-ok/40 text-ok" : "border-border")}
+              >
+                3. Контрольная
+              </Link>
+            </div>
+          )}
           <Steps m={m} />
         </div>
       )}
@@ -423,10 +447,28 @@ export function SemesterActive({ s, onChange }: { s: SemesterView; onChange: () 
         «Знаю надёжно» — идея проверена, объяснена своими словами и держится в памяти три недели и дольше.
       </p>
 
-      <div className="-mt-2 flex flex-wrap gap-2">
+      <div className="-mt-2 flex flex-wrap items-center gap-2">
         <LinkButton small href={`/semester/${s.id}/map`}>
           <Icon name="target" size={14} /> Карта курса
         </LinkButton>
+        <Badge tone={s.studyPace === "immersion" ? "accent" : "neutral"}>
+          {s.studyPace === "immersion" ? "Режим: Глубокое погружение (MIT)" : "Режим: Обычный"}
+        </Badge>
+        {s.status === "active" && (
+          <Button
+            small
+            variant="ghost"
+            onClick={async () => {
+              await api(`/api/semesters/${s.id}`, {
+                method: "PUT",
+                body: { pace: s.studyPace === "immersion" ? "standard" : "immersion" },
+              });
+              onChange();
+            }}
+          >
+            {s.studyPace === "immersion" ? "Переключить на обычный" : "Включить погружение (MIT)"}
+          </Button>
+        )}
       </div>
 
       <Now s={s} />

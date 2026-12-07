@@ -196,6 +196,8 @@ export interface AppConfig {
   dailyGoal: number;
   /** How much theory the tutor gives on a new idea. */
   theoryDepth: TheoryDepth;
+  /** How much active practice & strict mastery verification the tutor enforces. */
+  practiceIntensity: PracticeIntensity;
   /** Account-synced design style, theme, and VS Code UI mode. */
   appearance?: AppearancePref | null;
   /** Present when TUTOR_MULTIUSER=1 is enabled on the server. */
@@ -204,6 +206,9 @@ export interface AppConfig {
 
 export type TheoryDepth = "brief" | "balanced" | "detailed";
 export const THEORY_DEPTHS: TheoryDepth[] = ["brief", "balanced", "detailed"];
+
+export type PracticeIntensity = "balanced" | "high";
+export const PRACTICE_INTENSITIES: PracticeIntensity[] = ["balanced", "high"];
 
 export const MISCONCEPTION_TYPES = [
   "пробел в предпосылке",
@@ -228,6 +233,8 @@ export interface DrillItem {
   last: { outcome: Outcome | null; answer: AnswerPayload | null; misconception: string | null; at: number };
   /** Review only: how many days the node is overdue. */
   overdueDays?: number;
+  /** Combined today queue: whether this item comes from scheduled review or open mistakes. */
+  source?: "review" | "mistake";
 }
 
 /** Topics whose due ideas have no stored question to reuse: only the tutor can review them. */
@@ -262,11 +269,36 @@ export interface DayCost {
 export interface Stats {
   today: string;
   days: DayActivity[];
-  streak: { current: number; longest: number; activeDays: number };
+  streak: {
+    current: number;
+    longest: number;
+    activeDays: number;
+    freezesAvailable?: number;
+    freezesUsed?: number;
+    protectedToday?: boolean;
+  };
   /** Today's answers against the daily goal, and how many recent days met it. */
   goal: { target: number; today: number; metDays: number };
+  /** Human-friendly digest of the last 7 days. */
+  week?: {
+    answers: number;
+    correct: number;
+    mistakesFixed: number;
+    minutes: number;
+    activeDays: number;
+    sessions: number;
+  };
   totals: { answers: number; correct: number; drills: number; minutes: number; sessions: number };
   topics: { id: number; title: string; answers: number; correct: number; mastered: number; total: number }[];
   calibration: { level: number; total: number; correct: number }[];
+  weakNodes?: {
+    topicId: number;
+    topicTitle: string;
+    nodeKey: string;
+    nodeTitle: string;
+    wrong: number;
+    correct: number;
+    confidentWrong: number;
+  }[];
   cost: { days: DayCost[]; today: number; month: number; all: number; known: boolean; limit: number | null };
 }

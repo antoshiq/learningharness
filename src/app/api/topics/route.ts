@@ -19,6 +19,9 @@ export const POST = (req: Request) =>
       goal?: string;
       kind?: string;
       repoPath?: string;
+      pace?: string;
+      preset?: string | null;
+      deadlineAt?: number | string | null;
       uploads?: Upload[];
       skipVision?: boolean;
       stream?: boolean;
@@ -47,6 +50,16 @@ export const POST = (req: Request) =>
       }
       if (!title && files.length) title = files.length === 1 ? files[0].name.replace(/\.[^.]+$/, "") : `${files[0].name.replace(/\.[^.]+$/, "")} и ещё ${files.length - 1}`;
       if (!title) throw new Error("Укажи, что ты хочешь изучить");
+      const pace = body.pace === "immersion" ? "immersion" : "standard";
+      const validPresets = ["evening", "night", "weekend", "deadline"] as const;
+      const preset = body.preset && (validPresets as readonly string[]).includes(body.preset) ? (body.preset as (typeof validPresets)[number]) : null;
+      let deadlineAt: number | null = null;
+      if (typeof body.deadlineAt === "number" && Number.isFinite(body.deadlineAt) && body.deadlineAt > 0) {
+        deadlineAt = Math.round(body.deadlineAt);
+      } else if (typeof body.deadlineAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.deadlineAt)) {
+        const [y, m, d] = body.deadlineAt.split("-").map(Number);
+        deadlineAt = new Date(y, m - 1, d, 23, 59, 59).getTime();
+      }
       const now = Date.now();
       const row = getDb()
         .insert(schema.topics)
@@ -55,6 +68,9 @@ export const POST = (req: Request) =>
           goal: (body.goal ?? "").trim().slice(0, 1000),
           kind,
           repoPath,
+          pace,
+          preset,
+          deadlineAt,
           createdAt: now,
           updatedAt: now,
         })

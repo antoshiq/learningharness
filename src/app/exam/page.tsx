@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { CheckTabs } from "@/components/CheckTabs";
 import { Exam } from "@/components/Exam";
 import { Button, Card, Icon, Loading, Notice, Page, Segmented, TopNav } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -55,6 +56,7 @@ export default function ExamPage() {
     <>
       <TopNav tab="Экзамен" icon="check" crumbs={topic ? [{ label: topic.title, href: `/topics/${topic.id}` }, { label: "Экзамен" }] : [{ label: "Экзамен" }]} busy={busy} />
       <Page narrow>
+        {!exam && <CheckTabs topicId={topic?.id ?? null} active="exam" hasPlan={(topic?.plan ?? 0) > 0} />}
         <h1 className="text-[26px] leading-tight font-normal text-bright">Экзамен{topic ? `: ${topic.title}` : ""}</h1>
         <p className="mt-1 mb-6 max-w-[64ch] text-muted">
           Вопросы по всем идеям темы подряд, без подсказок и без репетитора. Результаты — в конце, по каждой идее плана. Ошибки уйдут в «Работу над ошибками».

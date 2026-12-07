@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CheckTabs } from "@/components/CheckTabs";
 import { Markdown } from "@/components/Markdown";
 import { Badge, Button, Card, cx, Icon, inputClass, isSubmitKey, Kbd, KeyHandler, Loading, Mark, Notice, Page, TopNav } from "@/components/ui";
 import { notifyChanged } from "@/components/workbench-context";
@@ -22,6 +23,24 @@ interface Explanation {
 
 const MAX_ROUNDS = 4;
 const VERDICT = { correct: ["ok", "Понято"], partial: ["warn", "Есть пробелы"], wrong: ["bad", "Не понято"] } as const;
+
+interface Recognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start: () => void;
+  stop: () => void;
+  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onend: (() => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+}
+type RecognitionCtor = new () => Recognition;
+const recognitionCtor = (): RecognitionCtor | null =>
+  typeof window === "undefined"
+    ? null
+    : ((window as unknown as { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor }).SpeechRecognition ??
+      (window as unknown as { webkitSpeechRecognition?: RecognitionCtor }).webkitSpeechRecognition ??
+      null);
 
 function List({ title, items, tone }: { title: string; items: string[]; tone: "ok" | "warn" | "bad" }) {
   if (!items.length) return null;
@@ -84,8 +103,56 @@ export default function ExplainPage() {
   const [concept, setConcept] = useState("");
   const [current, setCurrent] = useState<Explanation | null>(null);
   const [text, setText] = useState("");
+  const [interim, setInterim] = useState("");
+  const [listening, setListening] = useState(false);
+  const [canListen, setCanListen] = useState(false);
+  const rec = useRef<Recognition | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const stopListening = useCallback(() => {
+    rec.current?.stop();
+    rec.current = null;
+    setListening(false);
+    setInterim("");
+  }, []);
+
+  const toggleVoice = () => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    const Ctor = recognitionCtor();
+    if (!Ctor) return;
+    const r = new Ctor();
+    r.lang = "ru-RU";
+    r.continuous = true;
+    r.interimResults = true;
+    r.onresult = (e) => {
+      let fin = "";
+      let tmp = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        if (res.isFinal) fin += res[0].transcript + " ";
+        else tmp += res[0].transcript;
+      }
+      if (fin) setText((prev) => (prev ? `${prev.trimEnd()} ${fin.trim()}` : fin.trim()));
+      setInterim(tmp);
+    };
+    r.onend = () => {
+      setListening(false);
+      setInterim("");
+      rec.current = null;
+    };
+    r.onerror = () => {
+      setListening(false);
+      setInterim("");
+      rec.current = null;
+    };
+    rec.current = r;
+    setListening(true);
+    r.start();
+  };
 
   const loadHistory = useCallback((id: number) => {
     api<{ explanations: Explanation[] }>(`/api/explain?topic=${id}`)
@@ -94,6 +161,7 @@ export default function ExplainPage() {
   }, []);
 
   useEffect(() => {
+    setCanListen(!!recognitionCtor());
     const q = new URLSearchParams(window.location.search);
     const id = Number(q.get("topic"));
     if (!id) {
@@ -112,18 +180,23 @@ export default function ExplainPage() {
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
     loadHistory(id);
+    return () => {
+      rec.current?.stop();
+    };
   }, [loadHistory]);
 
   const finished = !!current && (current.rounds.length >= MAX_ROUNDS || !current.rounds.at(-1)!.review.followup);
-  const canSend = !busy && text.trim().length >= 20 && !finished && (!!current || !!nodeKey || !!concept.trim());
+  const fullText = interim ? `${text.trimEnd()} ${interim}`.trim() : text;
+  const canSend = !busy && fullText.trim().length >= 20 && !finished && (!!current || !!nodeKey || !!concept.trim());
 
   const send = async () => {
     if (!canSend || !topicId) return;
+    stopListening();
     setBusy(true);
     setError(null);
     try {
       const r = await api<Explanation>("/api/explain", {
-        body: current ? { id: current.id, text } : { topicId, nodeKey: nodeKey || undefined, concept: nodeKey ? undefined : concept, text },
+        body: current ? { id: current.id, text: fullText } : { topicId, nodeKey: nodeKey || undefined, concept: nodeKey ? undefined : concept, text: fullText },
       });
       setCurrent(r);
       setText("");
@@ -149,6 +222,7 @@ export default function ExplainPage() {
             }
           }}
         />
+        {!current && <CheckTabs topicId={topicId} active="feynman" hasPlan={plan.length > 0} />}
         <h1 className="text-[26px] leading-tight font-normal text-bright">Объясни своими словами</h1>
         <p className="mt-1 mb-6 max-w-[64ch] text-muted">
           Расскажи идею так, будто учишь друга, который её не знает. Репетитор найдёт пробелы и ошибки и задаст уточняющий вопрос. Где объяснение спотыкается, там и пробел в понимании.
@@ -231,20 +305,28 @@ export default function ExplainPage() {
                 )}
                 <textarea
                   className={cx(inputClass, "min-h-36 resize-y")}
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
+                  value={fullText}
+                  onChange={(e) => {
+                    setInterim("");
+                    setText(e.target.value);
+                  }}
                   placeholder={current ? "Ответь на уточняющий вопрос" : "Своими словами: что это, зачем, как работает, пример. Без подглядывания."}
                   aria-label={current ? "Ответ на уточняющий вопрос" : "Объяснение"}
                   autoFocus
                 />
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <Button variant="primary" onClick={send} disabled={!canSend}>
                     {busy ? "Репетитор читает…" : current ? "Ответить" : "Проверить объяснение"}
                   </Button>
+                  {canListen && (
+                    <Button variant={listening ? "danger" : "secondary"} onClick={toggleVoice}>
+                      <Icon name="chat" size={14} /> {listening ? "Остановить запись" : "Голосом"}
+                    </Button>
+                  )}
                   <span className="text-xs text-muted">
                     {!current && !nodeKey && !concept.trim() ? (
                       "Напиши выше, что объясняешь"
-                    ) : text.trim().length < 20 ? (
+                    ) : fullText.trim().length < 20 ? (
                       "Хотя бы пара предложений"
                     ) : (
                       <>

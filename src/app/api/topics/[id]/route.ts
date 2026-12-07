@@ -58,6 +58,28 @@ export const GET = (_req: Request, ctx: Ctx) =>
         at: a.answeredAt ?? a.createdAt,
       }));
 
+    const explanations = db.select().from(schema.explanations).where(eq(schema.explanations.topicId, id)).all();
+    const explainedKeys = new Set<string>();
+    let explainedFree = 0;
+    for (const ex of explanations) {
+      const ok = ex.rounds.some((r) => r.review.verdict === "correct");
+      if (!ok) continue;
+      if (ex.nodeKey) explainedKeys.add(ex.nodeKey);
+      else explainedFree++;
+    }
+    const sem = topicSemester(topic.semesterModuleId);
+    const hasExamDrill = !!db
+      .select({ id: schema.drills.id })
+      .from(schema.drills)
+      .where(and(eq(schema.drills.topicId, id), eq(schema.drills.mode, "exam")))
+      .get();
+    const hasOralDone = !!db
+      .select({ id: schema.oralExams.id })
+      .from(schema.oralExams)
+      .where(and(eq(schema.oralExams.topicId, id), eq(schema.oralExams.status, "done")))
+      .get();
+    const cardsCount = db.select({ id: schema.cards.id }).from(schema.cards).where(eq(schema.cards.topicId, id)).all().length;
+
     return json({
       topic,
       plan: planView(db, id),
@@ -67,8 +89,42 @@ export const GET = (_req: Request, ctx: Ctx) =>
       materials: listMaterials(id),
       parking: db.select().from(schema.parking).where(eq(schema.parking.topicId, id)).orderBy(desc(schema.parking.id)).all(),
       usage: usageTotals({ topicId: id }),
-      semester: topicSemester(topic.semesterModuleId),
+      semester: sem,
+      immersion: {
+        explainedCorrect: explainedKeys.size + explainedFree,
+        hasExamDone: !!sem?.credit || hasExamDrill || hasOralDone,
+        cardsCount,
+      },
     });
+  });
+
+export const PATCH = (req: Request, ctx: Ctx) =>
+  handle(async () => {
+    const id = intParam((await ctx.params).id);
+    const db = getDb();
+    const existing = db.select().from(schema.topics).where(eq(schema.topics.id, id)).get();
+    if (!existing) return json({ error: "Тема не найдена" }, 404);
+    const body = (await req.json()) as {
+      pace?: string;
+      preset?: string | null;
+      deadlineAt?: number | string | null;
+    };
+    const patch: Partial<typeof schema.topics.$inferInsert> = { updatedAt: Date.now() };
+    if (body.pace === "standard" || body.pace === "immersion") patch.pace = body.pace;
+    if (body.preset !== undefined) {
+      const validPresets = ["evening", "night", "weekend", "deadline"] as const;
+      patch.preset = body.preset && (validPresets as readonly string[]).includes(body.preset) ? (body.preset as (typeof validPresets)[number]) : null;
+    }
+    if (body.deadlineAt !== undefined) {
+      if (body.deadlineAt === null || body.deadlineAt === "") patch.deadlineAt = null;
+      else if (typeof body.deadlineAt === "number" && Number.isFinite(body.deadlineAt)) patch.deadlineAt = Math.round(body.deadlineAt);
+      else if (typeof body.deadlineAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.deadlineAt)) {
+        const [y, m, d] = body.deadlineAt.split("-").map(Number);
+        patch.deadlineAt = new Date(y, m - 1, d, 23, 59, 59).getTime();
+      }
+    }
+    db.update(schema.topics).set(patch).where(eq(schema.topics.id, id)).run();
+    return json({ ok: true });
   });
 
 export const DELETE = (_req: Request, ctx: Ctx) =>

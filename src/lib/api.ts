@@ -44,9 +44,11 @@ export async function streamPost(url: string, body: unknown, onEvent: (e: Stream
       const chunk = buf.slice(0, i);
       buf = buf.slice(i + 2);
       if (chunk.startsWith("data: ")) {
+        let parsed: StreamEvent | null = null;
         try {
-          onEvent(JSON.parse(chunk.slice(6)) as StreamEvent);
+          parsed = JSON.parse(chunk.slice(6)) as StreamEvent;
         } catch {}
+        if (parsed) onEvent(parsed);
       }
     }
   }

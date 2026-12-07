@@ -4,10 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { BookFiles, uploadBook, type BookFile } from "@/components/BookFiles";
-import { Badge, Button, Card, Field, Icon, inputClass, Loading, Notice, Page, PanelTitle, Segmented, TopNav } from "@/components/ui";
+import { Badge, Button, Card, Field, Icon, inputClass, Loading, Notice, Page, PanelTitle, SectionTabs, Segmented, TopNav } from "@/components/ui";
 import { api, plural } from "@/lib/api";
 import { LEVELS } from "@/lib/semester";
-import type { SemesterLevel } from "@/server/db/schema";
+import type { SemesterLevel, StudyPace } from "@/server/db/schema";
 import type { SemesterCard } from "@/server/semester";
 
 const STATUS: Record<SemesterCard["status"], [string, "neutral" | "accent" | "ok" | "warn"]> = {
@@ -34,6 +34,7 @@ export default function SemestersPage() {
   const [list, setList] = useState<SemesterCard[] | null>(null);
   const [request, setRequest] = useState("");
   const [level, setLevel] = useState<SemesterLevel>("standard");
+  const [pace, setPace] = useState<StudyPace>("immersion");
   const [goal, setGoal] = useState("");
   const [weeks, setWeeks] = useState(12);
   const [hours, setHours] = useState(6);
@@ -52,7 +53,7 @@ export default function SemestersPage() {
     setError(null);
     setBusy("Создаю семестр…");
     try {
-      const { id } = await api<{ id: number }>("/api/semesters", { body: { request, level, goal, weeks, hoursPerWeek: hours, startDate: start } });
+      const { id } = await api<{ id: number }>("/api/semesters", { body: { request, level, pace, goal, weeks, hoursPerWeek: hours, startDate: start } });
       const failed: string[] = [];
       for (const [i, f] of files.entries()) {
         setBusy(`Загружаю ${i + 1} из ${files.length}: ${f.file.name}`);
@@ -82,6 +83,12 @@ export default function SemestersPage() {
     <>
       <TopNav tab="Семестр" icon="cap" crumbs={[{ label: "Семестр" }]} busy={!!busy} />
       <Page narrow>
+        <SectionTabs
+          items={[
+            { href: "/semester", label: "Семестры", icon: "cap", active: true },
+            { href: "/plan", label: "Подготовка к дате", icon: "calendar", active: false },
+          ]}
+        />
         <h1 className="text-[26px] leading-tight font-normal text-bright">Семестр</h1>
         <p className="mt-1 mb-6 max-w-[66ch] text-muted">
           Полный курс до конца: программа по учебнику или по теме, модули с контрольными, промежуточный и итоговый экзамены, домашние задания и ведомость. Пропустить
@@ -109,6 +116,7 @@ export default function SemestersPage() {
                             {s.passed} из {s.modules} {plural(s.modules, "модуля", "модулей", "модулей")}
                           </span>
                         )}
+                        {s.studyPace === "immersion" && <Badge tone="accent">MIT</Badge>}
                         <Badge>{LEVELS[s.level].label}</Badge>
                         <Badge tone={STATUS[s.status][1]}>{STATUS[s.status][0]}</Badge>
                       </Link>
@@ -123,6 +131,25 @@ export default function SemestersPage() {
           <Field label="Что изучаем" hint="Можно оставить пустым, если загружаешь учебник: тогда программа — вся книга.">
             <input className={inputClass} value={request} onChange={(e) => setRequest(e.target.value)} placeholder="Матанализ, полный курс · Дискретная математика · Линейная алгебра для ML" />
           </Field>
+          <div>
+            <div className="mb-1 text-[13px] text-bright">Режим прохождения</div>
+            <Segmented
+              label="Режим прохождения"
+              value={pace}
+              onChange={setPace}
+              options={
+                [
+                  ["immersion", "Глубокое погружение (MIT)"],
+                  ["standard", "Обычный"],
+                ] as const
+              }
+            />
+            <p className="mt-1 text-[13px] text-muted">
+              {pace === "immersion"
+                ? "Каждый модуль идёт по 5-фазному циклу: Карта 80/20 → Интенсив с бурением слабых мест → Фейнман → Контрольная. Темп можно переключить в любой момент."
+                : "Размеренный классический темп по учебнику и календарю недель."}
+            </p>
+          </div>
           <div>
             <div className="mb-1 text-[13px] text-bright">Уровень</div>
             <Segmented label="Уровень" value={level} onChange={setLevel} options={(Object.keys(LEVELS) as SemesterLevel[]).map((l) => [l, LEVELS[l].label] as const)} />

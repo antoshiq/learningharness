@@ -44,9 +44,12 @@ export default function AskChatPage() {
                 <h1 className="text-[22px] leading-tight font-normal text-bright">{name}</h1>
                 <p className="mt-0.5 truncate font-mono text-xs text-muted">{where}</p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <LinkButton small href={`/brief?kind=repo&repo=${encodeURIComponent(where)}`}>
                   <Icon name="compass" /> Экскурс по проекту
+                </LinkButton>
+                <LinkButton small variant="ghost" href={`/brief?kind=changes&repo=${encodeURIComponent(where)}`}>
+                  <Icon name="redo" /> Изменения
                 </LinkButton>
                 <Button small variant="ghost" onClick={() => setConfirm(true)}>
                   Удалить

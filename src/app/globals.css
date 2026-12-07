@@ -1193,6 +1193,40 @@ button:disabled {
   font-weight: 500;
 }
 
+/* Active Recall blur mode for notes & 80/20 maps: click any masked piece to reveal. */
+.recall-mode .katex,
+.recall-mode pre,
+.recall-mode :not(pre) > code,
+.recall-mode strong,
+.recall-mode blockquote {
+  filter: blur(6px);
+  cursor: pointer;
+  user-select: none;
+  border-radius: 4px;
+  transition: filter 160ms ease, opacity 160ms ease;
+}
+.recall-mode .katex:hover,
+.recall-mode pre:hover,
+.recall-mode :not(pre) > code:hover,
+.recall-mode strong:hover,
+.recall-mode blockquote:hover {
+  filter: blur(4px);
+}
+.recall-mode .recall-revealed,
+.recall-mode .recall-revealed:hover {
+  filter: none;
+  user-select: auto;
+}
+
+/* Zen / Focus mode inside lessons: expand the editor canvas over all chrome across all 6 styles. */
+:root[data-zen="true"] #editor {
+  inset: 0 !important;
+  z-index: 45 !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+  padding-bottom: 0 !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dot,
   .sheet-in,

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { Rating } from "ts-fsrs";
 import { gradeAuto, normalizeOutput, parsonsLines, seededShuffle } from "@/lib/grading";
 import { isAvailable, topoOrder, validatePlan } from "@/lib/plan";
+import { formatCapstoneGoal, formatDrillGoal, parseSessionMode } from "@/lib/session-modes";
 import { nextStatus, ratingFor, schedule } from "@/server/mastery";
 import { toOpenAiMessages } from "@/server/llm/openai";
 import { normalizeRel, scanRepo } from "@/server/repo/scan";
@@ -100,6 +101,27 @@ describe("mastery", () => {
     expect(nextStatus("mastered", "wrong")).toBe("learning");
     expect(nextStatus("new", "partial")).toBe("learning");
     expect(nextStatus("mastered", "partial")).toBe("mastered");
+    // Hints or guessing never certify mastery.
+    expect(nextStatus("new", "correct", { hintsUsed: 1, confidence: 3 })).toBe("learning");
+    expect(nextStatus("new", "correct", { hintsUsed: 0, confidence: 1 })).toBe("learning");
+    // Requiring 2 confirmations holds at learning on the 1st clean answer and promotes on the 2nd.
+    expect(nextStatus("new", "correct", { correctAfter: 1, requiredConfirmations: 2 })).toBe("learning");
+    expect(nextStatus("learning", "correct", { correctAfter: 2, requiredConfirmations: 2 })).toBe("mastered");
+  });
+});
+
+describe("session special modes (drill sprint & capstone)", () => {
+  it("formats and parses drill sprint and capstone goals", () => {
+    const drill = formatDrillGoal({ count: 7, target: "JOIN в SQL", nodeKey: "sql-joins" });
+    expect(parseSessionMode(drill)).toEqual({ type: "drill", count: 7, target: "JOIN в SQL", nodeKey: "sql-joins" });
+
+    const drillNoKey = formatDrillGoal({ count: 5, target: "слабые места" });
+    expect(parseSessionMode(drillNoKey)).toEqual({ type: "drill", count: 5, target: "слабые места", nodeKey: undefined });
+
+    const cap = formatCapstoneGoal("Мини-сервис с Docker");
+    expect(parseSessionMode(cap)).toEqual({ type: "capstone", focus: "Мини-сервис с Docker" });
+
+    expect(parseSessionMode("Обычная цель урока")).toBeNull();
   });
 });
 

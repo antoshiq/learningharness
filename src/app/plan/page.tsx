@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Badge, Button, Card, Cells, cx, Field, Icon, inputClass, Loading, Notice, Page, PanelTitle, TopNav } from "@/components/ui";
+import { Badge, Button, Card, Cells, cx, Field, Icon, inputClass, Loading, Notice, Page, PanelTitle, SectionTabs, TopNav } from "@/components/ui";
 import { useWorkbench } from "@/components/workbench-context";
 import { api, daysWord } from "@/lib/api";
 import type { PlanView } from "@/server/studyplan";
@@ -47,6 +47,12 @@ export default function PlansPage() {
     <>
       <TopNav tab="Подготовка к дате" icon="calendar" crumbs={[{ label: "Подготовка к дате" }]} />
       <Page narrow>
+        <SectionTabs
+          items={[
+            { href: "/semester", label: "Семестры", icon: "cap", active: false },
+            { href: "/plan", label: "Подготовка к дате", icon: "calendar", active: true },
+          ]}
+        />
         <h1 className="text-[26px] leading-tight font-normal text-bright">Подготовка к дате</h1>
         <p className="mt-1 mb-6 max-w-[64ch] text-muted">
           Укажи дату экзамена и темы. План разложит оставшиеся идеи по дням, добавит ежедневное повторение и пробные экзамены. Если отстанешь или обгонишь, план пересчитается сам.

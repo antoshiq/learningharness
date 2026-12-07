@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Calibration, CostBars, GoalRing, Heatmap } from "@/components/Charts";
-import { Card, cx, Icon, Loading, Notice, Page, PanelTitle, StatusItem, TopNav, type IconName } from "@/components/ui";
+import { Badge, Button, Card, cx, Icon, Loading, Notice, Page, PanelTitle, StatusItem, TopNav, type IconName } from "@/components/ui";
 import { api, formatCost, plural } from "@/lib/api";
+import { formatDrillGoal } from "@/lib/session-modes";
 import type { Stats } from "@/lib/types";
 import { FEEDBACK_KINDS, FEEDBACK_LABEL, type StepFeedbackKind } from "@/lib/feedback";
 
@@ -76,8 +78,30 @@ const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "�
 const hours = (min: number) => (min < 60 ? `${min} мин` : `${Math.floor(min / 60)} ч ${min % 60 ? `${min % 60} мин` : ""}`.trim());
 
 export default function StatsPage() {
+  const router = useRouter();
   const [s, setS] = useState<Stats | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [drilling, setDrilling] = useState<string | null>(null);
+
+  const startWeakDrill = async (w: NonNullable<Stats["weakNodes"]>[number]) => {
+    const idKey = `${w.topicId}:${w.nodeKey}`;
+    setDrilling(idKey);
+    setError(null);
+    try {
+      const { id } = await api<{ id: number }>("/api/sessions", {
+        body: {
+          topicId: w.topicId,
+          kind: "practice",
+          goal: formatDrillGoal({ count: 5, target: w.nodeTitle, nodeKey: w.nodeKey }),
+          plannedMinutes: 15,
+        },
+      });
+      router.push(`/session/${id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setDrilling(null);
+    }
+  };
 
   useEffect(() => {
     api<Stats>("/api/stats")
@@ -118,7 +142,15 @@ export default function StatsPage() {
                 icon="flame"
                 label="Серия"
                 value={`${s.streak.current} ${plural(s.streak.current, "день", "дня", "дней")}`}
-                sub={todayDone ? "сегодня уже занимался" : s.streak.current ? "позанимайся сегодня, чтобы продлить" : `рекорд: ${s.streak.longest}`}
+                sub={
+                  (s.streak.freezesAvailable ?? 0) > 0
+                    ? `заморозок в запасе: ${s.streak.freezesAvailable}${todayDone ? " · сегодня защищена" : ""}`
+                    : todayDone
+                      ? "сегодня уже занимался"
+                      : s.streak.current
+                        ? "2 ответа сегодня сохранят серию"
+                        : `рекорд: ${s.streak.longest}`
+                }
                 tone={s.streak.current ? "text-warn" : undefined}
               />
               <Tile i={2} icon="clock" label="Рекорд серии" value={`${s.streak.longest} ${plural(s.streak.longest, "день", "дня", "дней")}`} sub={`активных дней: ${s.streak.activeDays}`} />
@@ -140,6 +172,79 @@ export default function StatsPage() {
                 Изменить цель
               </Link>
             </Card>
+
+            {s.week && s.week.answers > 0 && (
+              <Card className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[15px] font-semibold text-bright">Итоги последних 7 дней</h2>
+                  <span className="text-xs text-muted">
+                    {s.week.activeDays} из 7 {plural(s.week.activeDays, "день", "дня", "дней")}
+                  </span>
+                </div>
+                <p className="text-sm text-text">
+                  За неделю ты дал{" "}
+                  <b className="font-medium text-bright">
+                    {s.week.answers} {plural(s.week.answers, "ответ", "ответа", "ответов")}
+                  </b>{" "}
+                  ({pct(s.week.correct, s.week.answers)} верно)
+                  {s.week.mistakesFixed > 0 && (
+                    <>
+                      , исправил{" "}
+                      <b className="font-medium text-ok">
+                        {s.week.mistakesFixed} {plural(s.week.mistakesFixed, "ошибку", "ошибки", "ошибок")}
+                      </b>
+                    </>
+                  )}
+                  {s.week.minutes > 0 && (
+                    <>
+                      {" "}
+                      и провёл <b className="font-medium text-bright">{hours(s.week.minutes)}</b> в уроках
+                    </>
+                  )}
+                  .
+                  {(s.streak.freezesAvailable ?? 0) > 0 && (
+                    <>
+                      {" "}
+                      В запасе <b className="font-medium text-accent">{s.streak.freezesAvailable}</b>{" "}
+                      {plural(s.streak.freezesAvailable!, "заморозка", "заморозки", "заморозок")} серии — один пропуск её не сломает.
+                    </>
+                  )}
+                </p>
+              </Card>
+            )}
+
+            {s.weakNodes && s.weakNodes.length > 0 && (
+              <Card className="space-y-3">
+                <div>
+                  <h2 className="text-[15px] font-semibold text-bright">Главные точки роста</h2>
+                  <p className="mt-0.5 text-sm text-muted">Идеи с наибольшей долей ошибок — можно сразу пробурить коротким тренажёром из 5 задач.</p>
+                </div>
+                <ul className="divide-y divide-border rounded-sm border border-border bg-bg/50">
+                  {s.weakNodes.map((w) => {
+                    const idKey = `${w.topicId}:${w.nodeKey}`;
+                    return (
+                      <li key={idKey} className="flex flex-wrap items-center gap-2.5 px-3 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link href={`/topics/${w.topicId}`} className="text-sm font-medium text-bright hover:text-accent">
+                              {w.nodeTitle}
+                            </Link>
+                            <span className="text-xs text-muted">· {w.topicTitle}</span>
+                            {w.confidentWrong > 0 && <Badge tone="bad">уверенных ошибок: {w.confidentWrong}</Badge>}
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted tabular-nums">
+                            Ошибок: {w.wrong} · Верных: {w.correct}
+                          </div>
+                        </div>
+                        <Button small variant="primary" disabled={drilling !== null} onClick={() => startWeakDrill(w)}>
+                          <Icon name="target" size={13} /> {drilling === idKey ? "Запускаю…" : "Набить руку (5 задач)"}
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </Card>
+            )}
 
             <Card>
               <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">

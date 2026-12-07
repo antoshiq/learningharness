@@ -3,14 +3,18 @@
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BookViewer } from "@/components/BookViewer";
+import { DailyGoalPill } from "@/components/DailyGoalPill";
+import { LessonSideChat, type SidePanelTab } from "@/components/LessonSideChat";
 import { Markdown } from "@/components/Markdown";
 import { BOOK_HREF, linkPages, type LinkBook } from "@/lib/book-links";
+import { INLINE_SANDBOX_EVENT } from "@/lib/sandbox";
+import { parseSessionMode } from "@/lib/session-modes";
 import { PlanGraph } from "@/components/PlanGraph";
 import { QuestionCard } from "@/components/QuestionCard";
-import { Button, Count, cx, Dots, Icon, inputClass, LinkButton, Loading, Notice, Sheet, StatusItem, TopNav } from "@/components/ui";
+import { Badge, Button, Count, cx, Dots, Icon, inputClass, LinkButton, Loading, Notice, Sheet, StatusItem, TopNav } from "@/components/ui";
 import { notifyChanged } from "@/components/workbench-context";
 import { api, formatCost, formatTokens, streamPost } from "@/lib/api";
-import type { AnswerPayload, TranscriptItem, TurnInput } from "@/lib/types";
+import type { AnswerPayload, Language, TranscriptItem, TurnInput } from "@/lib/types";
 import { excerptOf, type StepFeedbackKind } from "@/lib/feedback";
 import type { SessionView } from "@/server/sessions";
 
@@ -72,6 +76,44 @@ function StepMarks({ text, marked, onMark }: { text: string; marked: Set<string>
   );
 }
 
+const ERROR_REASONS = [
+  {
+    label: "Не знал правило",
+    msg: "Почему я ошибся: не знал правило. Объясни саму суть кратко и дай новую задачу.",
+  },
+  {
+    label: "Перепутал с похожим",
+    msg: "Почему я ошибся: перепутал с похожим понятием. Покажи чёткое отличие в сравнении и проверь меня ещё раз.",
+  },
+  {
+    label: "Невнимательность",
+    msg: "Почему я ошибся: невнимательность. Теорию повторять не нужно — дай сразу похожую задачу на закрепление.",
+  },
+  {
+    label: "Не понял условие",
+    msg: "Почему я ошибся: не понял условие задачи. Переформулируй проще и дай попробовать снова.",
+  },
+] as const;
+
+function ErrorReflectStrip({ onPick, disabled }: { onPick: (msg: string) => void; disabled: boolean }) {
+  return (
+    <div className="enter -mt-2 flex flex-wrap items-center gap-1.5 rounded-sm border border-border bg-surface/60 px-2.5 py-1.5 text-xs">
+      <span className="text-muted">Почему ошибся?</span>
+      {ERROR_REASONS.map((r) => (
+        <button
+          key={r.label}
+          type="button"
+          disabled={disabled}
+          onClick={() => onPick(r.msg)}
+          className="rounded-sm border border-border-strong bg-bg px-2 py-0.5 text-xs text-text transition-colors hover:border-accent hover:text-bright disabled:opacity-50"
+        >
+          {r.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Item({
   item,
   busy,
@@ -81,6 +123,8 @@ function Item({
   onBook,
   marked,
   onMark,
+  showReflect,
+  onReflect,
 }: {
   item: TranscriptItem;
   busy: boolean;
@@ -90,6 +134,8 @@ function Item({
   onBook: (book: number, page: number) => void;
   marked: Set<string>;
   onMark: (kind: StepFeedbackKind, text: string) => void;
+  showReflect?: boolean;
+  onReflect?: (attemptId: number, msg: string) => void;
 }) {
   if (item.type === "assistant") {
     return (
@@ -113,6 +159,7 @@ function Item({
     <>
       <QuestionCard item={item} busy={busy} onAnswer={onAnswer} onInvalid={onInvalid} />
       <StepMarks text={item.question.prompt} marked={marked} onMark={onMark} />
+      {showReflect && onReflect && <ErrorReflectStrip disabled={busy} onPick={(msg) => onReflect(item.attemptId, msg)} />}
     </>
   );
 }
@@ -191,66 +238,6 @@ function Timer({ startedAt, endedAt, planned }: { startedAt: number; endedAt: nu
   );
 }
 
-function SidePanel({ view, open, onClose, onChanged }: { view: SessionView; open: boolean; onClose: () => void; onChanged: () => void }) {
-  const [text, setText] = useState("");
-  const [reply, setReply] = useState<string | null>(null);
-  const [asked, setAsked] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const busy = reply !== null;
-
-  const ask = async () => {
-    const q = text.trim();
-    if (!q || busy) return;
-    setText("");
-    setAsked(q);
-    setReply("");
-    setError(null);
-    try {
-      await streamPost(`/api/sessions/${view.id}/side`, { text: q }, (e) => {
-        if (e.type === "text") setReply((r) => (r ?? "") + e.delta);
-        if (e.type === "error") setError(e.message);
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-    await onChanged();
-    setReply(null);
-    setAsked(null);
-  };
-
-  return (
-    <Sheet open={open} onClose={onClose} title="Боковой вопрос">
-      <div className="space-y-3">
-        <p className="text-sm text-muted">Короткое уточнение по текущему шагу. Урок при этом не сбивается, а ответ на открытый вопрос здесь не подскажут.</p>
-        {view.side.map((m, i) =>
-          m.role === "user" ? (
-            <Said key={i} small>
-              {m.text}
-            </Said>
-          ) : (
-            <Markdown key={i} text={m.text} className="text-[15px]" />
-          ),
-        )}
-        {asked && <Said small>{asked}</Said>}
-        {reply !== null && (reply ? <Markdown text={reply} className="text-[15px]" /> : <Dots />)}
-        {error && <Notice tone="bad">{error}</Notice>}
-        <div className="flex gap-2">
-          <input
-            className={inputClass}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && ask()}
-            placeholder="Что значит этот термин?"
-          />
-          <Button variant="primary" onClick={ask} disabled={busy || !text.trim()}>
-            Спросить
-          </Button>
-        </div>
-      </div>
-    </Sheet>
-  );
-}
-
 function ParkingSheet({ view, open, onClose, onChanged }: { view: SessionView; open: boolean; onClose: () => void; onChanged: () => void }) {
   const [text, setText] = useState("");
   const [saved, setSaved] = useState(false);
@@ -292,14 +279,50 @@ export default function SessionPage() {
   const [showHistory, setShowHistory] = useState(false);
   const [book, setBook] = useState<{ id: number; page: number } | null>(null);
   const openBook = useCallback((id: number, page: number) => setBook({ id, page }), []);
-  const [sheet, setSheet] = useState<null | "side" | "parking" | "plan" | "finish">(null);
+  const [sheet, setSheet] = useState<null | "parking" | "plan" | "finish">(null);
+  const [zen, setZen] = useState(false);
+  const [milestones, setMilestones] = useState<{ key: string; title: string; nextTitle: string | null; mastered: number; total: number }[]>([]);
+  const knownMasteredRef = useRef<Set<string> | null>(null);
+  const [sideOpen, setSideOpen] = useState(false);
+  const [sideTab, setSideTab] = useState<SidePanelTab>("chat");
+  const [sideQuote, setSideQuote] = useState("");
+  const [sandboxLang, setSandboxLang] = useState<Language>("python");
+  const [sandboxCode, setSandboxCode] = useState("");
+  const [reflectedIds, setReflectedIds] = useState<Set<number>>(new Set());
+  const [cardsBusy, setCardsBusy] = useState(false);
+  const [cardsAdded, setCardsAdded] = useState<number | null>(null);
+  const [selPop, setSelPop] = useState<{ text: string; top: number; left: number } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const started = useRef(false);
   const bottom = useRef<HTMLDivElement>(null);
+  const lessonRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     try {
       const v = await api<SessionView>(`/api/sessions/${id}`);
+      const masteredKeys = new Set(v.plan.filter((n) => n.status === "mastered").map((n) => n.key));
+      if (knownMasteredRef.current === null) {
+        knownMasteredRef.current = masteredKeys;
+      } else {
+        const newly = v.plan.filter((n) => n.status === "mastered" && !knownMasteredRef.current!.has(n.key));
+        if (newly.length > 0) {
+          const nextUnlocked = v.plan.find((n) => n.status !== "mastered" && n.available)?.title ?? null;
+          setMilestones((prev) => {
+            const seen = new Set(prev.map((m) => m.key));
+            const add = newly
+              .filter((n) => !seen.has(n.key))
+              .map((n) => ({
+                key: n.key,
+                title: n.title,
+                nextTitle: nextUnlocked,
+                mastered: masteredKeys.size,
+                total: v.plan.length,
+              }));
+            return add.length ? [...prev, ...add] : prev;
+          });
+        }
+        knownMasteredRef.current = masteredKeys;
+      }
       setView(v);
       return v;
     } catch (e) {
@@ -382,6 +405,93 @@ export default function SessionPage() {
     if (busy) bottom.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [streaming, busy, view?.transcript.length]);
 
+  // Shortcut Ctrl+. / Cmd+. toggles the right-hand AI lesson assistant; Alt+F toggles Zen Focus mode.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "." || e.code === "Period")) {
+        e.preventDefault();
+        setSideOpen((v) => !v);
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyF") {
+        e.preventDefault();
+        setZen((v) => !v);
+      } else if (e.key === "Escape" && zen && !sheet && !book) {
+        const tag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA") setZen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zen, sheet, book]);
+
+  // Apply data-zen on <html> so workbench chrome hides cleanly across all 6 visual styles.
+  useEffect(() => {
+    if (zen) document.documentElement.setAttribute("data-zen", "true");
+    else document.documentElement.removeAttribute("data-zen");
+    return () => document.documentElement.removeAttribute("data-zen");
+  }, [zen]);
+
+  // Clicking "▶ В песочницу" on any code block in this lesson opens the inline Sandbox tab beside the lesson.
+  useEffect(() => {
+    const onInlineSandbox = (e: Event) => {
+      const ce = e as CustomEvent<{ language?: Language; code?: string }>;
+      if (!ce.detail?.language) return;
+      e.preventDefault();
+      setSandboxLang(ce.detail.language);
+      setSandboxCode(ce.detail.code ?? "");
+      setSideTab("sandbox");
+      setSideOpen(true);
+    };
+    window.addEventListener(INLINE_SANDBOX_EVENT, onInlineSandbox);
+    return () => window.removeEventListener(INLINE_SANDBOX_EVENT, onInlineSandbox);
+  }, []);
+
+  // Selecting text inside the lesson column pops a quiet "Спросить справа" button.
+  useEffect(() => {
+    const checkSelection = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !lessonRef.current) {
+        setSelPop(null);
+        return;
+      }
+      const text = sel.toString().trim();
+      if (text.length < 3 || text.length > 800) {
+        setSelPop(null);
+        return;
+      }
+      const anchor = sel.anchorNode;
+      if (!anchor || !lessonRef.current.contains(anchor)) {
+        setSelPop(null);
+        return;
+      }
+      const el = anchor instanceof Element ? anchor : anchor.parentElement;
+      if (el?.closest("input, textarea, .cm-editor")) {
+        setSelPop(null);
+        return;
+      }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (!rect.width && !rect.height) {
+        setSelPop(null);
+        return;
+      }
+      setSelPop({
+        text,
+        top: Math.max(52, rect.top - 36),
+        left: Math.min(window.innerWidth - 170, Math.max(12, rect.left + rect.width / 2 - 72)),
+      });
+    };
+    const onMouseUp = () => setTimeout(checkSelection, 10);
+    const onKeyUp = () => setTimeout(checkSelection, 10);
+    const onScroll = () => setSelPop(null);
+    document.addEventListener("mouseup", onMouseUp);
+    document.addEventListener("keyup", onKeyUp);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, []);
+
   if (fatal) {
     return (
       <>
@@ -419,6 +529,14 @@ export default function SessionPage() {
   const graded = items.flatMap((it) => (it.type === "question" && it.outcome ? [it.outcome] : []));
   const right = graded.filter((o) => o === "correct").length;
   const wrong = graded.filter((o) => o === "wrong" || o === "partial").length;
+  let streak = 0;
+  for (let i = graded.length - 1; i >= 0; i--) {
+    if (graded[i] === "correct") streak++;
+    else break;
+  }
+  const specialMode = parseSessionMode(view.goal);
+  const modeLabel =
+    specialMode?.type === "drill" ? "Тренажёр" : specialMode?.type === "capstone" ? "Боевое задание" : KIND[view.kind];
 
   const marked = new Set(view.feedback.map((f) => `${f.kind}:${f.excerpt}`));
   const onMark = async (kind: StepFeedbackKind, text: string) => {
@@ -440,53 +558,164 @@ export default function SessionPage() {
     send({ type: "message", text });
   };
 
+  // Offer 1-click error reflection only on the latest wrong/partial question while the session is active.
+  let latestWrongAttemptId: number | null = null;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.type === "question" && !it.pending) {
+      if (it.outcome === "wrong" || it.outcome === "partial") latestWrongAttemptId = it.attemptId;
+      break;
+    }
+  }
+  const onReflect = (attemptId: number, msg: string) => {
+    setReflectedIds((prev) => new Set(prev).add(attemptId));
+    send({ type: "message", text: msg });
+  };
+  const makeSessionCardsClick = async () => {
+    if (cardsBusy) return;
+    setCardsBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ added: number }>(`/api/sessions/${view.id}/cards`, { body: { count: 4 } });
+      setCardsAdded(r.added);
+      notifyChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    setCardsBusy(false);
+  };
+
+  const masteredTotal = view.plan.filter((n) => n.status === "mastered").length;
+  const planPct = view.plan.length > 0 ? Math.round((masteredTotal / view.plan.length) * 100) : 0;
+
   return (
     <div className="flex min-h-full flex-col">
-      <TopNav
-        tab={KIND[view.kind]}
-        icon="book"
-        crumbs={[{ label: view.topic.title, href: `/topics/${view.topic.id}` }, { label: KIND[view.kind] }]}
-        busy={waiting}
-        right={
-          <>
-            {view.books.length > 0 && (
-              <Button small variant="ghost" onClick={() => setBook({ id: (view.books.find((b) => b.role === "main") ?? view.books[0]).id, page: book?.page ?? 1 })} title="Открыть учебник рядом с уроком">
-                <Icon name="book" size={14} /> Книга
+      {zen ? (
+        <div className="sticky top-0 z-30 bg-bg/90 backdrop-blur-sm">
+          <div className="h-[2px] w-full bg-surface-2">
+            <div className="h-full bg-accent transition-[width] duration-300" style={{ width: `${Math.max(4, planPct)}%` }} />
+          </div>
+          <div className="mx-auto flex max-w-3xl items-center justify-between gap-2 px-4 py-1.5">
+            <span className="min-w-0 truncate text-xs text-muted">{view.topic.title}</span>
+            <div className="flex items-center gap-1.5">
+              <DailyGoalPill />
+              <Button small variant={sideOpen ? "primary" : "ghost"} onClick={() => setSideOpen((v) => !v)} title="Помощник и песочница (Ctrl+.)">
+                <Icon name="chat" size={13} />
               </Button>
-            )}
-            <ContextBadge context={view.context} />
-            <Timer startedAt={view.startedAt} endedAt={view.endedAt} planned={view.plannedMinutes} />
-          </>
-        }
-        status={
-          <>
-            <StatusItem icon="file">{view.topic.title}</StatusItem>
-            <StatusItem icon="check" title="Верных ответов за сессию">
-              {right}
-            </StatusItem>
-            <StatusItem icon="cross" title="Неверных и частично верных ответов за сессию">
-              {wrong}
-            </StatusItem>
-            {view.plan.length > 0 && (
-              <StatusItem title="Освоено идей плана">
-                План: {view.plan.filter((n) => n.status === "mastered").length} из {view.plan.length}
+              <Button small variant="secondary" onClick={() => setZen(false)} title="Выйти из режима фокуса (Esc)">
+                Выйти из фокуса
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <TopNav
+          tab={modeLabel}
+          icon="book"
+          crumbs={[{ label: view.topic.title, href: `/topics/${view.topic.id}` }, { label: modeLabel }]}
+          busy={waiting}
+          right={
+            <>
+              <DailyGoalPill />
+              <Button
+                small
+                variant="ghost"
+                onClick={() => setZen(true)}
+                aria-pressed={zen}
+                title="Режим «Дзен / Фокус»: скрыть всё лишнее (Alt+F)"
+              >
+                <Icon name="target" size={14} />
+                <span className="hidden md:inline">Фокус</span>
+              </Button>
+              <Button
+                small
+                variant={sideOpen ? "primary" : "secondary"}
+                onClick={() => setSideOpen((v) => !v)}
+                aria-pressed={sideOpen}
+                title="Открыть помощника с нейронкой справа от урока (Ctrl+.)"
+              >
+                <Icon name="chat" size={14} />
+                <span className="hidden sm:inline">Помощник</span>
+                {view.side.length > 0 && <Count n={Math.ceil(view.side.length / 2)} active={sideOpen} />}
+              </Button>
+              {view.books.length > 0 && (
+                <Button small variant="ghost" onClick={() => setBook({ id: (view.books.find((b) => b.role === "main") ?? view.books[0]).id, page: book?.page ?? 1 })} title="Открыть учебник рядом с уроком">
+                  <Icon name="book" size={14} /> Книга
+                </Button>
+              )}
+              <ContextBadge context={view.context} />
+              <Timer startedAt={view.startedAt} endedAt={view.endedAt} planned={view.plannedMinutes} />
+            </>
+          }
+          status={
+            <>
+              <StatusItem icon="file">{view.topic.title}</StatusItem>
+              <StatusItem icon="check" title="Верных ответов за сессию">
+                {right}
               </StatusItem>
-            )}
-            {waiting && <StatusItem>Репетитор работает…</StatusItem>}
-            <StatusItem title={`Размер контекста: ${view.context.chars.toLocaleString("ru-RU")} из ${view.context.limit.toLocaleString("ru-RU")} симв.`}>
-              Контекст: {formatChars(view.context.chars)} / 1 млн
-            </StatusItem>
-            <StatusItem title="Расход за сессию">
-              {spent}
-            </StatusItem>
-            <StatusItem>{ended ? "Сессия завершена" : KIND[view.kind]}</StatusItem>
-          </>
-        }
-      />
+              <StatusItem icon="cross" title="Неверных и частично верных ответов за сессию">
+                {wrong}
+              </StatusItem>
+              {view.plan.length > 0 && (
+                <StatusItem title="Освоено идей плана">
+                  План: {masteredTotal} из {view.plan.length}
+                </StatusItem>
+              )}
+              {waiting && <StatusItem>Репетитор работает…</StatusItem>}
+              <StatusItem title={`Размер контекста: ${view.context.chars.toLocaleString("ru-RU")} из ${view.context.limit.toLocaleString("ru-RU")} симв.`}>
+                Контекст: {formatChars(view.context.chars)} / 1 млн
+              </StatusItem>
+              <StatusItem title="Расход за сессию">
+                {spent}
+              </StatusItem>
+              <StatusItem>{ended ? "Сессия завершена" : KIND[view.kind]}</StatusItem>
+            </>
+          }
+        />
+      )}
 
-      {/* The lesson reads like a notebook document: prose with question cells in between. */}
-      <div className="mx-auto w-full max-w-3xl flex-1">
-        <div className="space-y-5 px-4 pt-4 pb-8 sm:px-8">
+      {/* Split-view: lesson notebook on the left, optional dockable AI assistant on the right. */}
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {specialMode?.type === "drill" && (
+            <div className="border-b border-border bg-surface/70 px-4 py-2">
+              <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                <Badge tone="accent">Тренажёр</Badge>
+                <span className="min-w-0 truncate font-medium text-bright">{specialMode.target}</span>
+                <span className="text-muted tabular-nums">
+                  Решено {Math.min(graded.length, specialMode.count)} из {specialMode.count}
+                </span>
+                {streak >= 2 && <Badge tone="ok">Серия: {streak} подряд</Badge>}
+                <div className="ml-auto flex items-center gap-1" aria-label="Прогресс тренажёра">
+                  {Array.from({ length: specialMode.count }, (_, idx) => {
+                    const o = graded[idx];
+                    return (
+                      <span
+                        key={idx}
+                        className={cx(
+                          "h-2 w-4 rounded-[2px]",
+                          o === "correct" ? "bg-ok" : o === "wrong" ? "bg-bad" : o === "partial" ? "bg-warn" : idx === graded.length && !ended ? "bg-accent" : "bg-surface-2",
+                        )}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {specialMode?.type === "capstone" && (
+            <div className="border-b border-border bg-surface/70 px-4 py-2">
+              <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 text-xs">
+                <Badge tone="accent">Боевое задание</Badge>
+                <span className="text-muted">{specialMode.focus || "Сквозная практическая задача по ключевым узлам темы"}</span>
+              </div>
+            </div>
+          )}
+
+          {/* The lesson reads like a notebook document: prose with question cells in between. */}
+          <div ref={lessonRef} className="mx-auto w-full max-w-3xl flex-1">
+            <div className="space-y-5 px-4 pt-4 pb-8 sm:px-8">
         {boundary > 0 && (
           <button
             onClick={() => setShowHistory((v) => !v)}
@@ -498,8 +727,48 @@ export default function SessionPage() {
         )}
 
         {shown.map((it, i) => (
-          <Item key={it.type === "question" ? `q${it.attemptId}` : `${(showHistory ? 0 : boundary) + i}-${it.type}`} item={it} busy={waiting} onAnswer={onAnswer} onInvalid={onInvalid} books={view.books} onBook={openBook} marked={marked} onMark={onMark} />
+          <Item
+            key={it.type === "question" ? `q${it.attemptId}` : `${(showHistory ? 0 : boundary) + i}-${it.type}`}
+            item={it}
+            busy={waiting}
+            onAnswer={onAnswer}
+            onInvalid={onInvalid}
+            books={view.books}
+            onBook={openBook}
+            marked={marked}
+            onMark={onMark}
+            showReflect={!ended && !waiting && it.type === "question" && it.attemptId === latestWrongAttemptId && !reflectedIds.has(it.attemptId)}
+            onReflect={onReflect}
+          />
         ))}
+
+        {milestones.length > 0 && !ended && (
+          <div className="space-y-2">
+            {milestones.map((m) => (
+              <div
+                key={m.key}
+                className="enter flex items-start gap-3 rounded-md border border-ok/40 border-l-2 border-l-ok bg-ok-soft/45 px-3.5 py-2.5 text-sm"
+              >
+                <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-ok text-xs text-white">✓</span>
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-bright">Идея «{m.title}» освоена</div>
+                  <div className="mt-0.5 text-xs text-muted">
+                    Освоено {m.mastered} из {m.total}
+                    {m.nextTitle ? ` · открылась следующая: «${m.nextTitle}»` : " · все идеи плана закрыты!"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Скрыть уведомление"
+                  onClick={() => setMilestones((prev) => prev.filter((x) => x.key !== m.key))}
+                  className="grid size-6 shrink-0 place-items-center rounded-sm text-muted hover:bg-surface-2 hover:text-bright"
+                >
+                  <Icon name="cross" size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {streaming && <Prose text={streaming} className="prose-lesson streaming" books={view.books} onBook={openBook} />}
         {waiting && (
@@ -601,9 +870,12 @@ export default function SessionPage() {
               <>
                 <SummaryList title="Освоено" tone="ok" items={view.summary.learned} />
                 <SummaryList title="Слабые места" tone="warn" items={view.summary.weak} />
-                <div>
-                  <h3 className="mb-1.5 text-xs font-semibold text-muted">В следующий раз</h3>
-                  <p>{view.summary.next}</p>
+                <div className="rounded-sm border border-border border-l-2 border-l-accent bg-bg/60 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-accent">Якорь на следующий раз</h3>
+                    <span className="text-[11px] text-muted">~10 мин</span>
+                  </div>
+                  <p className="mt-1 text-sm text-bright">{view.summary.next}</p>
                 </div>
               </>
             ) : (
@@ -617,67 +889,120 @@ export default function SessionPage() {
               <LinkButton href={`/topics/${view.topic.id}`} variant="primary">
                 Вернуться к теме
               </LinkButton>
-              <LinkButton href={`/topics/${view.topic.id}?tab=notes`}>Обновить конспект</LinkButton>
+              {cardsAdded !== null ? (
+                <LinkButton href={`/review?topic=${view.topic.id}`} variant="secondary">
+                  <Icon name="check" className="text-ok" /> Добавлено карточек: {cardsAdded} · В повторение →
+                </LinkButton>
+              ) : (
+                (wrong > 0 || (view.summary?.weak?.length ?? 0) > 0 || right > 0) && (
+                  <Button variant="secondary" onClick={makeSessionCardsClick} disabled={cardsBusy}>
+                    <Icon name="cards" /> {cardsBusy ? "Создаю карточки…" : "Сделать карточки по слабым местам"}
+                  </Button>
+                )
+              )}
+              <LinkButton href={`/topics/${view.topic.id}?tab=notes`}>Обновить шпаргалку</LinkButton>
             </div>
           </section>
         )}
         <div ref={bottom} />
+            </div>
+          </div>
+
+          {!ended && (
+            <div className="safe-bottom sticky bottom-0 z-20 border-t border-border bg-surface px-3 pt-2.5 sm:pb-2">
+              <div className="mx-auto flex max-w-3xl items-end gap-2 sm:px-5">
+                <textarea
+                  className={cx(inputClass, "max-h-32 min-h-10 flex-1 resize-none sm:min-h-[30px]")}
+                  rows={1}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      sendMessage();
+                    }
+                  }}
+                  placeholder={view.pendingAttemptId ? "Не понял вопрос? Напиши репетитору" : "Написать репетитору"}
+                />
+                <Button variant="primary" className="w-10 px-0 sm:w-[34px]" onClick={sendMessage} disabled={waiting || !message.trim()} aria-label="Отправить">
+                  <Icon name="up" className="[stroke-width:1.6]" />
+                </Button>
+              </div>
+              <div className="mx-auto mt-1.5 flex max-w-3xl items-center gap-1 overflow-x-auto sm:px-5">
+                <Button
+                  small
+                  variant={sideOpen ? "secondary" : "ghost"}
+                  className="shrink-0 px-2.5 whitespace-nowrap"
+                  onClick={() => setSideOpen((v) => !v)}
+                  title="Открыть помощника с нейронкой справа от урока (Ctrl+.)"
+                >
+                  <Icon name="chat" size={13} />
+                  <span>
+                    Помощник<span className="hidden sm:inline"> справа</span>
+                  </span>
+                </Button>
+                {view.pendingAttemptId !== null && (
+                  <Button
+                    small
+                    variant="ghost"
+                    className="shrink-0 px-2.5 whitespace-nowrap"
+                    onClick={() => send({ type: "more" })}
+                    disabled={waiting}
+                    title="Сначала разобрать идею подробнее, потом ответить: вопрос вернётся"
+                  >
+                    Подробнее
+                  </Button>
+                )}
+                <Button small variant="ghost" className="shrink-0 px-2.5 whitespace-nowrap" onClick={() => setSheet("parking")}>
+                  Парковка
+                  {view.parkingOpen > 0 && <Count n={view.parkingOpen} />}
+                </Button>
+                <Button small variant="ghost" className="shrink-0 px-2.5 whitespace-nowrap" onClick={() => setSheet("plan")}>
+                  План
+                </Button>
+                <Button small variant="ghost" className="ml-auto shrink-0 px-2.5 whitespace-nowrap" onClick={() => setSheet("finish")}>
+                  Завершить
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
+
+        <LessonSideChat
+          view={view}
+          open={sideOpen}
+          tab={sideTab}
+          onTabChange={setSideTab}
+          quote={sideQuote}
+          onQuoteChange={setSideQuote}
+          sandboxLang={sandboxLang}
+          sandboxCode={sandboxCode}
+          onSandboxLangChange={setSandboxLang}
+          onSandboxCodeChange={setSandboxCode}
+          onClose={() => setSideOpen(false)}
+          onChanged={load}
+        />
       </div>
 
-      {!ended && (
-        <div className="safe-bottom sticky bottom-0 z-20 border-t border-border bg-surface px-3 pt-2.5 sm:pb-2">
-          <div className="mx-auto flex max-w-3xl items-end gap-2 sm:px-5">
-            <textarea
-              className={cx(inputClass, "max-h-32 min-h-10 flex-1 resize-none sm:min-h-[30px]")}
-              rows={1}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  sendMessage();
-                }
-              }}
-              placeholder={view.pendingAttemptId ? "Не понял вопрос? Напиши репетитору" : "Написать репетитору"}
-            />
-            <Button variant="primary" className="w-10 px-0 sm:w-[34px]" onClick={sendMessage} disabled={waiting || !message.trim()} aria-label="Отправить">
-              <Icon name="up" className="[stroke-width:1.6]" />
-            </Button>
-          </div>
-          <div className="mx-auto mt-1.5 flex max-w-3xl items-center gap-1 overflow-x-auto sm:px-5">
-            <Button small variant="ghost" className="shrink-0 px-2.5 whitespace-nowrap" onClick={() => setSheet("side")} title="Короткий вопрос по текущему шагу">
-              <span>
-                Вопрос<span className="hidden sm:inline"> по шагу</span>
-              </span>
-            </Button>
-            {view.pendingAttemptId !== null && (
-              <Button
-                small
-                variant="ghost"
-                className="shrink-0 px-2.5 whitespace-nowrap"
-                onClick={() => send({ type: "more" })}
-                disabled={waiting}
-                title="Сначала разобрать идею подробнее, потом ответить: вопрос вернётся"
-              >
-                Подробнее
-              </Button>
-            )}
-            <Button small variant="ghost" className="shrink-0 px-2.5 whitespace-nowrap" onClick={() => setSheet("parking")}>
-              Парковка
-              {view.parkingOpen > 0 && <Count n={view.parkingOpen} />}
-            </Button>
-            <Button small variant="ghost" className="shrink-0 px-2.5 whitespace-nowrap" onClick={() => setSheet("plan")}>
-              План
-            </Button>
-            <Button small variant="ghost" className="ml-auto shrink-0 px-2.5 whitespace-nowrap" onClick={() => setSheet("finish")}>
-              Завершить
-            </Button>
-          </div>
-        </div>
+      {selPop && (
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setSideQuote(selPop.text);
+            setSideTab("chat");
+            setSideOpen(true);
+            setSelPop(null);
+            window.getSelection()?.removeAllRanges();
+          }}
+          style={{ top: selPop.top, left: selPop.left }}
+          className="fixed z-40 inline-flex items-center gap-1.5 rounded-md border border-accent bg-surface px-2.5 py-1 text-xs font-medium text-bright shadow-widget hover:bg-accent-soft"
+        >
+          <Icon name="chat" size={13} className="text-accent" />
+          Спросить справа
+        </button>
       )}
 
-      <SidePanel view={view} open={sheet === "side"} onClose={() => setSheet(null)} onChanged={load} />
       <ParkingSheet view={view} open={sheet === "parking"} onClose={() => setSheet(null)} onChanged={load} />
       <Sheet open={!!book} onClose={() => setBook(null)} title={view.books.find((b) => b.id === book?.id)?.name ?? "Книга"} wide>
         {book && <BookViewer key={book.id} bookId={book.id} page={book.page} />}

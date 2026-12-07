@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { and, eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Question } from "@/lib/types";
 
@@ -82,6 +83,28 @@ describe("practice without the tutor", () => {
     const nodes = dbmod.getDb().select().from(dbmod.schema.nodes).all().filter((n) => n.topicId === topic.id);
     expect(nodes.every((n) => n.dueAt! > Date.now())).toBe(true);
     expect(practice.reviewQueue(topic.id).items).toHaveLength(0);
+
+    // The combined today queue still surfaces the remaining open mistake without duplicates.
+    const today = practice.todayQueue(topic.id);
+    expect(today.counts).toEqual({ review: 0, mistakes: 1 });
+    expect(today.items).toHaveLength(1);
+    expect(today.items[0].attemptId).toBe(freeOne.id);
+    expect(today.items[0].source).toBe("mistake");
+  });
+
+  it("merges scheduled review and open mistakes in todayQueue without duplicating", () => {
+    const { topic, wrongChoice, freeOne } = seed();
+    // Move `sum` dueAt into the future so wrongChoice is only an open mistake, while freeOne is both due and a mistake.
+    const db = dbmod.getDb();
+    db.update(dbmod.schema.nodes)
+      .set({ dueAt: Date.now() + 5 * DAY })
+      .where(and(eq(dbmod.schema.nodes.topicId, topic.id), eq(dbmod.schema.nodes.key, "sum")))
+      .run();
+
+    const today = practice.todayQueue(topic.id);
+    expect(today.counts).toEqual({ review: 1, mistakes: 1 });
+    expect(today.items.map((i) => i.attemptId)).toEqual([freeOne.id, wrongChoice.id]);
+    expect(today.items.map((i) => i.source)).toEqual(["review", "mistake"]);
   });
 });
 
@@ -94,9 +117,32 @@ describe("stats", () => {
     expect(stats.streaks(new Set([k(3), k(4), k(5), k(6)]), now)).toEqual({ current: 0, longest: 4 });
   });
 
-  it("reports activity, accuracy and spending", () => {
+  it("bridges a single missed day with an automatic Streak Freeze earned every 5 active days", () => {
+    const now = new Date(2026, 10, 17, 15).getTime();
+    const k = (daysAgo: number) => stats.dayKey(new Date(2026, 10, 17 - daysAgo, 12).getTime());
+    // 5 consecutive days earn 1 freeze, then skip day 1 (yesterday), study today -> streak survives!
+    const withOneSkip = stats.streaksWithFreeze(new Set([k(6), k(5), k(4), k(3), k(2), k(0)]), now);
+    expect(withOneSkip.current).toBe(6);
+    expect(withOneSkip.freezesUsed).toBe(1);
+    expect(withOneSkip.protectedToday).toBe(true);
+
+    // 2 consecutive missed days break the streak even with a freeze banked.
+    const twoSkipped = stats.streaksWithFreeze(new Set([k(7), k(6), k(5), k(4), k(3), k(0)]), now);
+    expect(twoSkipped.current).toBe(1);
+    expect(twoSkipped.longest).toBe(5);
+
+    // Yesterday missed, today not studied yet, 5 prior days -> freeze keeps streak alive for today!
+    const savedToday = stats.streaksWithFreeze(new Set([k(6), k(5), k(4), k(3), k(2)]), now);
+    expect(savedToday.current).toBe(5);
+    expect(savedToday.freezesUsed).toBe(1);
+    expect(savedToday.protectedToday).toBe(false);
+  });
+
+  it("reports activity, weekly digest, accuracy and spending", () => {
     const s = stats.getStats(null);
     expect(s.totals.drills).toBeGreaterThanOrEqual(2);
+    expect(s.week?.answers).toBeGreaterThanOrEqual(2);
+    expect(s.week?.activeDays).toBeGreaterThanOrEqual(1);
     expect(s.days.find((d) => d.date === s.today)?.drills).toBeGreaterThanOrEqual(2);
     expect(s.cost.days).toHaveLength(30);
   });

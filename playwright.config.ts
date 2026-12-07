@@ -19,7 +19,9 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL: `http://localhost:${PORT}`,
-    channel: process.env.PW_CHANNEL ?? "chrome",
+    ...(process.env.PW_EXECUTABLE_PATH
+      ? { launchOptions: { executablePath: process.env.PW_EXECUTABLE_PATH } }
+      : { channel: process.env.PW_CHANNEL ?? "chrome" }),
     locale: "ru-RU",
     viewport: { width: 1280, height: 860 },
     trace: "retain-on-failure",

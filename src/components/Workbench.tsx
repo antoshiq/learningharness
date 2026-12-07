@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { api, formatDate } from "@/lib/api";
 import {
   applyServerAppearance,
@@ -95,6 +95,9 @@ function SideBar({
   onClose?: () => void;
 }) {
   const parked = detail?.parking.filter((p) => !p.done) ?? [];
+  const standaloneTopics = topics?.filter((t) => !t.semester) ?? null;
+  const semesterTopics = topics?.filter((t) => !!t.semester) ?? [];
+  const inSemesterModule = semesterTopics.some((t) => t.id === topicId);
   const title =
     style === "obsidian"
       ? "Хранилище"
@@ -133,13 +136,15 @@ function SideBar({
         )}
       </div>
 
-      <Section title="Темы" count={topics?.length}>
-        {topics === null ? (
+      <Section title="Темы" count={standaloneTopics?.length}>
+        {standaloneTopics === null ? (
           <p className="px-4 py-1 text-xs text-muted">Загрузка…</p>
-        ) : topics.length === 0 ? (
-          <p className="px-4 py-1 text-xs text-muted">Тем пока нет. Создай первую на главной.</p>
+        ) : standaloneTopics.length === 0 ? (
+          <p className="px-4 py-1 text-xs text-muted">
+            {semesterTopics.length > 0 ? "Отдельных тем нет — модули семестров ниже." : "Тем пока нет. Создай первую на главной."}
+          </p>
         ) : (
-          topics.map((t, i) => (
+          standaloneTopics.map((t, i) => (
             <Link key={t.id} style={stagger(i)} href={`/topics/${t.id}`} className={rowClass(t.id === topicId)} title={t.goal || t.title}>
               <Icon name={t.kind === "repo" ? "repo" : "file"} className="text-accent" />
               <span className="min-w-0 flex-1 truncate">{t.title}</span>
@@ -148,6 +153,24 @@ function SideBar({
           ))
         )}
       </Section>
+
+      {semesterTopics.length > 0 && (
+        <Section title="Модули семестров" count={semesterTopics.length} defaultOpen={inSemesterModule}>
+          {semesterTopics.map((t, i) => (
+            <Link
+              key={t.id}
+              style={stagger(i)}
+              href={`/topics/${t.id}`}
+              className={rowClass(t.id === topicId)}
+              title={`${t.semester?.title ?? "Семестр"} · ${t.title}`}
+            >
+              <Icon name="cap" className="text-muted" />
+              <span className="min-w-0 flex-1 truncate">{t.title}</span>
+              {t.due > 0 ? <Count n={t.due} active /> : t.total > 0 && <span className="text-xs text-muted tabular-nums">{t.mastered}/{t.total}</span>}
+            </Link>
+          ))}
+        </Section>
+      )}
 
       {detail && (
         <>
@@ -507,26 +530,57 @@ export function Workbench({ children }: { children: ReactNode }) {
   if (bare) return <>{children}</>;
 
   const inSettings = path.startsWith("/settings") || path.startsWith("/admin");
-  const section = path.startsWith("/semester")
-    ? "semester"
-    : path.startsWith("/plan")
-      ? "plan"
-      : path.startsWith("/sandbox")
-        ? "sandbox"
-        : path.startsWith("/ask")
-          ? "ask"
-          : path.startsWith("/brief")
-            ? "brief"
-            : path.startsWith("/review")
-              ? "review"
-              : path.startsWith("/mistakes")
-                ? "mistakes"
-                : path.startsWith("/stats")
-                  ? "stats"
-                  : inSettings
-                    ? "settings"
-                    : "topics";
+  const section: "today" | "courses" | "review" | "tools" | "stats" | "settings" = inSettings
+    ? "settings"
+    : path.startsWith("/semester") || path.startsWith("/plan") || path.startsWith("/book")
+      ? "courses"
+      : path.startsWith("/review") || path.startsWith("/mistakes")
+        ? "review"
+        : path.startsWith("/brief") || path.startsWith("/ask") || path.startsWith("/sandbox")
+          ? "tools"
+          : path.startsWith("/stats")
+            ? "stats"
+            : "today";
   const dueTotal = (topics ?? []).reduce((s, t) => s + t.due, 0);
+  const standaloneTopics = (topics ?? []).filter((t) => !t.semester);
+  const navItems: { id: "today" | "courses" | "review" | "tools" | "stats"; href: string; icon: IconName; label: string; short: string; tui: string; badge?: number }[] = [
+    { id: "today", href: "/", icon: "home", label: "Сегодня", short: "Сегодня", tui: "сегодня" },
+    { id: "courses", href: "/semester", icon: "cap", label: "Курсы", short: "Курсы", tui: "курсы" },
+    { id: "review", href: "/review", icon: "clock", label: "Повторение", short: "Повтор", tui: "повтор", badge: dueTotal },
+    { id: "tools", href: "/brief", icon: "compass", label: "Инструменты", short: "Инстр.", tui: "инстр" },
+    { id: "stats", href: "/stats", icon: "chart", label: "Прогресс", short: "Прогресс", tui: "статы" },
+  ];
+  const mobileBar = (
+    <nav
+      className="fixed inset-x-0 bottom-0 z-40 flex h-13 items-center justify-around border-t border-border bg-chrome/95 px-1 backdrop-blur-md sm:hidden"
+      aria-label="Разделы"
+    >
+      {navItems.map((item) => {
+        const active = section === item.id;
+        return (
+          <Link
+            key={item.id}
+            href={item.href}
+            aria-current={active ? "page" : undefined}
+            className={cx(
+              "relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] transition-colors",
+              active ? "font-medium text-accent" : "text-muted hover:text-bright",
+            )}
+          >
+            <span className="relative">
+              <Icon name={item.icon} size={18} />
+              {!!item.badge && item.badge > 0 && (
+                <span className="absolute -top-1 -right-2 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-accent-strong px-0.5 text-[9px] leading-none text-accent-fg tabular-nums">
+                  {item.badge}
+                </span>
+              )}
+            </span>
+            <span className="truncate">{item.short}</span>
+          </Link>
+        );
+      })}
+    </nav>
+  );
   const cycleTheme = () => setThemePref(themePref === "dark" ? "light" : themePref === "light" ? "system" : "dark");
   const themeIcon: IconName = themePref === "dark" ? "moon" : themePref === "light" ? "sun" : "contrast";
   const muUser = config?.multiUser?.enabled ? config.multiUser.user : null;
@@ -638,13 +692,9 @@ export function Workbench({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="fixed top-9 bottom-0 left-0 z-40 hidden w-11 flex-col gap-1.5 border-r border-border bg-chrome py-2.5 sm:flex" aria-label="Разделы">
-          {ribbonItem("/", "files", "Темы", section === "topics")}
-          {ribbonItem("/semester", "cap", "Семестр", section === "semester")}
-          {ribbonItem("/brief", "compass", "Быстрый экскурс", section === "brief")}
-          {ribbonItem("/sandbox", "play", "Песочница", section === "sandbox")}
-          {ribbonItem("/review", "clock", "Повторение", section === "review", dueTotal)}
-          {ribbonItem("/mistakes", "target", "Работа над ошибками", section === "mistakes")}
-          {ribbonItem("/stats", "chart", "Статистика", section === "stats")}
+          {navItems.map((item) => (
+            <Fragment key={item.id}>{ribbonItem(item.href, item.icon, item.label, section === item.id, item.badge ?? 0)}</Fragment>
+          ))}
           <div className="flex-1" />
           {ribbonItem("/settings", "gear", "Настройки", section === "settings")}
         </nav>
@@ -654,12 +704,13 @@ export function Workbench({ children }: { children: ReactNode }) {
         <div
           id="editor"
           className={cx(
-            "glide fixed inset-x-0 top-9 bottom-0 overflow-x-hidden overflow-y-auto bg-bg transition-[left] duration-200 ease-out sm:left-11",
+            "glide fixed inset-x-0 top-9 bottom-0 overflow-x-hidden overflow-y-auto bg-bg pb-14 transition-[left] duration-200 ease-out sm:left-11 sm:pb-0",
             sidebar && "lg:left-[296px]",
           )}
         >
           {children}
         </div>
+        {mobileBar}
         {paletteShown.mounted && <Palette commands={commands} onClose={() => setPalette(false)} closing={paletteShown.closing} navigate={navigate} />}
       </WorkbenchContext.Provider>
     );
@@ -698,12 +749,9 @@ export function Workbench({ children }: { children: ReactNode }) {
               Репетитор
             </Link>
             <nav className="ml-2 hidden flex-1 items-center gap-2 overflow-x-auto md:flex" aria-label="Разделы">
-              {navLink("/", "Темы", section === "topics")}
-              {navLink("/semester", "Семестр", section === "semester")}
-              {navLink("/brief", "Экскурс", section === "brief")}
-              {navLink("/review", "Повторение", section === "review", dueTotal)}
-              {navLink("/sandbox", "Песочница", section === "sandbox")}
-              {navLink("/stats", "Статистика", section === "stats")}
+              {navItems.map((item) => (
+                <Fragment key={item.id}>{navLink(item.href, item.label, section === item.id, item.badge ?? 0)}</Fragment>
+              ))}
               {navLink("/settings", "Настройки", section === "settings")}
             </nav>
             <div className="ml-auto flex items-center gap-1.5">
@@ -738,9 +786,10 @@ export function Workbench({ children }: { children: ReactNode }) {
           onClose={toggleSidebar}
         />
 
-        <div id="editor" className="fixed inset-x-0 top-14 bottom-0 overflow-x-hidden overflow-y-auto bg-bg">
+        <div id="editor" className="fixed inset-x-0 top-14 bottom-0 overflow-x-hidden overflow-y-auto bg-bg pb-14 sm:pb-0">
           {children}
         </div>
+        {mobileBar}
         {paletteShown.mounted && <Palette commands={commands} onClose={() => setPalette(false)} closing={paletteShown.closing} navigate={navigate} />}
       </WorkbenchContext.Provider>
     );
@@ -814,12 +863,9 @@ export function Workbench({ children }: { children: ReactNode }) {
           className="fixed bottom-3 left-1/2 z-40 flex max-w-[94vw] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full border border-border-strong bg-surface/90 px-2 py-1.5 shadow-widget backdrop-blur-md"
           aria-label="Док разделов"
         >
-          {dockItem("/", "files", "Темы", section === "topics")}
-          {dockItem("/semester", "cap", "Семестр", section === "semester")}
-          {dockItem("/brief", "compass", "Экскурс", section === "brief")}
-          {dockItem("/review", "clock", "Повторение", section === "review", dueTotal)}
-          {dockItem("/sandbox", "play", "Песочница", section === "sandbox")}
-          {dockItem("/stats", "chart", "Статистика", section === "stats")}
+          {navItems.map((item) => (
+            <Fragment key={item.id}>{dockItem(item.href, item.icon, item.label, section === item.id, item.badge ?? 0)}</Fragment>
+          ))}
           <span className="mx-0.5 h-5 w-px bg-border-strong" aria-hidden />
           {dockItem("/settings", "gear", "Настройки", section === "settings")}
         </nav>
@@ -859,13 +905,10 @@ export function Workbench({ children }: { children: ReactNode }) {
             [tree]
           </button>
           <nav className="flex h-full min-w-0 flex-1 items-center overflow-x-auto" aria-label="Вкладки разделов">
-            {tmuxTab(1, "/", "темы", section === "topics")}
-            {tmuxTab(2, "/semester", "семестр", section === "semester")}
-            {tmuxTab(3, "/brief", "экскурс", section === "brief")}
-            {tmuxTab(4, "/review", "повтор", section === "review", dueTotal)}
-            {tmuxTab(5, "/sandbox", "код", section === "sandbox")}
-            {tmuxTab(6, "/stats", "статы", section === "stats")}
-            {tmuxTab(7, "/settings", "настр", section === "settings")}
+            {navItems.map((item, idx) => (
+              <Fragment key={item.id}>{tmuxTab(idx + 1, item.href, item.tui, section === item.id, item.badge ?? 0)}</Fragment>
+            ))}
+            {tmuxTab(navItems.length + 1, "/settings", "настр", section === "settings")}
           </nav>
           <button
             onClick={openPalette}
@@ -961,22 +1004,16 @@ export function Workbench({ children }: { children: ReactNode }) {
           </button>
 
           <nav className="space-y-0.5" aria-label="Разделы">
-            {sideItem("/", "files", "Темы", section === "topics")}
-            {sideItem("/semester", "cap", "Семестр", section === "semester")}
-            {sideItem("/brief", "compass", "Быстрый экскурс", section === "brief")}
-            {sideItem("/plan", "calendar", "Подготовка к дате", section === "plan")}
-            {sideItem("/review", "clock", "Повторение", section === "review", dueTotal)}
-            {sideItem("/mistakes", "target", "Работа над ошибками", section === "mistakes")}
-            {sideItem("/sandbox", "play", "Песочница кода", section === "sandbox")}
-            {sideItem("/ask", "chat", "Вопрос к проекту", section === "ask")}
-            {sideItem("/stats", "chart", "Статистика", section === "stats")}
+            {navItems.map((item) => (
+              <Fragment key={item.id}>{sideItem(item.href, item.icon, item.label, section === item.id, item.badge ?? 0)}</Fragment>
+            ))}
           </nav>
 
-          {topics && topics.length > 0 && (
+          {standaloneTopics.length > 0 && (
             <div className="mt-4 flex min-h-0 flex-1 flex-col border-t border-border pt-3">
               <div className="mb-1.5 px-2 text-[11px] font-semibold tracking-wide text-muted uppercase">Мои темы</div>
               <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-                {topics.slice(0, 14).map((t) => (
+                {standaloneTopics.slice(0, 14).map((t) => (
                   <Link
                     key={t.id}
                     href={`/topics/${t.id}`}
@@ -1009,9 +1046,10 @@ export function Workbench({ children }: { children: ReactNode }) {
           </div>
         </aside>
 
-        <div id="editor" className="fixed inset-x-0 top-11 bottom-0 overflow-x-hidden overflow-y-auto bg-bg lg:top-0 lg:left-[232px]">
+        <div id="editor" className="fixed inset-x-0 top-11 bottom-0 overflow-x-hidden overflow-y-auto bg-bg pb-14 sm:pb-0 lg:top-0 lg:left-[232px]">
           {children}
         </div>
+        {mobileBar}
         {paletteShown.mounted && <Palette commands={commands} onClose={() => setPalette(false)} closing={paletteShown.closing} navigate={navigate} />}
       </WorkbenchContext.Provider>
     );
@@ -1043,16 +1081,10 @@ export function Workbench({ children }: { children: ReactNode }) {
       </div>
 
       {/* Icons sit straight on the backdrop; the side bar and the editor are rounded blocks with gaps. */}
-      {/* In the minimal look only the main sections stay here; the rest are one Ctrl+K away. */}
       <nav className="fixed top-9 bottom-7 left-1.5 z-40 hidden w-12 flex-col gap-2.5 py-1.5 sm:flex minimal:bottom-0 minimal:gap-3 minimal:pt-3" aria-label="Разделы">
-        {activity("/", "files", "Темы", section === "topics")}
-        {activity("/semester", "cap", "Семестр", section === "semester")}
-        {activity("/plan", "calendar", "Подготовка к дате", section === "plan", 0, section === "plan" ? undefined : "minimal:hidden")}
-        {activity("/brief", "compass", "Быстрый экскурс", section === "brief", 0, section === "brief" ? undefined : "minimal:hidden")}
-        {activity("/ask", "chat", "Вопрос к проекту", section === "ask", 0, section === "ask" ? undefined : "minimal:hidden")}
-        {activity("/review", "clock", "Повторение на сегодня", section === "review", dueTotal)}
-        {activity("/mistakes", "target", "Работа над ошибками", section === "mistakes", 0, section === "mistakes" ? undefined : "minimal:hidden")}
-        {activity("/stats", "chart", "Статистика", section === "stats")}
+        {navItems.map((item) => (
+          <Fragment key={item.id}>{activity(item.href, item.icon, item.label, section === item.id, item.badge ?? 0)}</Fragment>
+        ))}
         <button onClick={openPalette} title="Поиск и команды (Ctrl+K)" aria-label="Поиск и команды" className="mx-auto grid size-9 place-items-center rounded-lg text-muted transition-[color,transform] duration-150 hover:text-bright active:scale-90">
           <Icon name="search" size={22} />
         </button>
@@ -1073,7 +1105,7 @@ export function Workbench({ children }: { children: ReactNode }) {
       <div
         id="editor"
         className={cx(
-          "glide fixed inset-x-0 top-9 bottom-0 overflow-x-hidden overflow-y-auto bg-bg transition-[left] duration-200 ease-out sm:right-1.5 sm:bottom-7 sm:left-[60px] sm:rounded-lg sm:border sm:border-border",
+          "glide fixed inset-x-0 top-9 bottom-0 overflow-x-hidden overflow-y-auto bg-bg pb-14 transition-[left] duration-200 ease-out sm:right-1.5 sm:bottom-7 sm:left-[60px] sm:rounded-lg sm:border sm:border-border sm:pb-0",
           // Minimal: the page fills the window; one hairline separates it from the section icons.
           "minimal:sm:right-0 minimal:sm:bottom-0 minimal:sm:rounded-none minimal:sm:border-y-0 minimal:sm:border-r-0",
           sidebar && "lg:left-[316px]",
@@ -1081,6 +1113,7 @@ export function Workbench({ children }: { children: ReactNode }) {
       >
         {children}
       </div>
+      {mobileBar}
 
       {paletteShown.mounted && <Palette commands={commands} onClose={() => setPalette(false)} closing={paletteShown.closing} navigate={navigate} />}
     </WorkbenchContext.Provider>

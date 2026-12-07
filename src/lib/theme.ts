@@ -9,12 +9,16 @@ export type ThemePref = "system" | "light" | "dark";
 
 const EVENT = "tutor:theme";
 
+let localChangeAt = 0;
+
 function persistAppearance(patch: AppearancePref) {
+  localChangeAt = Date.now();
   if (typeof window === "undefined" || window.location.pathname === "/login") return;
   fetch("/api/settings", {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ appearance: patch }),
+    keepalive: true,
   }).catch(() => {});
 }
 
@@ -114,7 +118,7 @@ export function useUiStyle(): [UiStyle, (s: UiStyle) => void] {
     window.addEventListener(UI_EVENT, update);
     return () => window.removeEventListener(UI_EVENT, update);
   }, []);
-  return [style, setStyle];
+  return [style, setUiStyle];
 }
 
 export const UI_LABEL: Record<UiStyle, string> = { minimal: "Минималистичный", classic: "Подробный" };
@@ -206,6 +210,7 @@ export function setDesignStyle(style: DesignStyle) {
 /** Apply account-synced appearance from the server without echoing a PUT back. */
 export function applyServerAppearance(pref: AppearancePref | null | undefined) {
   if (!pref || typeof window === "undefined") return;
+  if (Date.now() - localChangeAt < 3000) return;
   if (pref.style && DESIGN_STYLES.includes(pref.style) && pref.style !== getDesignStyle()) {
     applyDesignLocal(pref.style);
   }

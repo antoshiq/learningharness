@@ -5,7 +5,7 @@ import { Background, BackgroundVariant, Controls, ReactFlow, type Edge, type Nod
 import { useMemo, useState } from "react";
 import { formatDue } from "@/lib/api";
 import type { PlanNodeView } from "@/lib/types";
-import { Badge, cx } from "./ui";
+import { Badge, Button, cx, Icon } from "./ui";
 
 const W = 196;
 const H = 58;
@@ -49,8 +49,16 @@ export function statusLabel(n: PlanNodeView): { text: string; tone: "ok" | "warn
   return { text: "закрыт", tone: "neutral" };
 }
 
-/** `onTheory` adds a link from the chosen idea to its theory from lessons. */
-export function PlanGraph({ plan, onTheory }: { plan: PlanNodeView[]; onTheory?: (key: string) => void }) {
+/** `onTheory` links to the idea's theory; `onDrill` launches a focused Drill Sprint on that idea. */
+export function PlanGraph({
+  plan,
+  onTheory,
+  onDrill,
+}: {
+  plan: PlanNodeView[];
+  onTheory?: (key: string) => void;
+  onDrill?: (node: PlanNodeView) => void;
+}) {
   const [selected, setSelected] = useState<string | null>(null);
 
   const { nodes, edges } = useMemo(() => {
@@ -150,11 +158,18 @@ export function PlanGraph({ plan, onTheory }: { plan: PlanNodeView[]; onTheory?:
             <span className="text-[15px] font-semibold text-bright">{sel.title}</span>
             <Badge tone={statusLabel(sel).tone}>{statusLabel(sel).text}</Badge>
             {sel.status !== "new" && sel.dueAt && <Badge>{formatDue(sel.dueAt)}</Badge>}
-            {onTheory && (
-              <button className="ml-auto text-sm text-accent hover:underline" onClick={() => onTheory(sel.key)}>
-                Теория по идее
-              </button>
-            )}
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {onDrill && statusOf(sel) !== "locked" && (
+                <Button small variant="primary" onClick={() => onDrill(sel)}>
+                  <Icon name="target" size={13} /> Набить руку (7 задач)
+                </Button>
+              )}
+              {onTheory && (
+                <button className="text-sm text-accent hover:underline" onClick={() => onTheory(sel.key)}>
+                  Теория по идее
+                </button>
+              )}
+            </div>
           </div>
           {sel.summary && <p className="mt-1.5 max-w-[68ch] text-[15px] text-muted">{sel.summary}</p>}
           <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-sm">
@@ -177,15 +192,25 @@ export function PlanGraph({ plan, onTheory }: { plan: PlanNodeView[]; onTheory?:
       )}
       <ul className="divide-y divide-border rounded-md border border-border bg-surface">
         {plan.map((n) => (
-          <li key={n.key}>
+          <li key={n.key} className="flex items-center">
             <button
               onClick={() => setSelected(n.key)}
-              className={cx("flex min-h-11 w-full items-center gap-3 px-4 py-2 text-left text-[15px] hover:bg-surface-2", selected === n.key && "bg-surface-2")}
+              className={cx("flex min-h-11 min-w-0 flex-1 items-center gap-3 px-4 py-2 text-left text-[15px] hover:bg-surface-2", selected === n.key && "bg-surface-2")}
             >
               <Cell status={statusOf(n)} />
               <span className={cx("min-w-0 flex-1 truncate", statusOf(n) === "locked" && "text-muted")}>{n.title}</span>
               <span className="shrink-0 text-sm text-muted">{statusLabel(n).text}</span>
             </button>
+            {onDrill && statusOf(n) !== "locked" && (
+              <button
+                type="button"
+                onClick={() => onDrill(n)}
+                title={`Запустить тренажёр (7 задач) по идее «${n.title}»`}
+                className="mr-2 shrink-0 rounded-sm border border-border px-2 py-1 text-xs text-muted transition-colors hover:border-accent hover:text-bright"
+              >
+                Набить руку
+              </button>
+            )}
           </li>
         ))}
       </ul>

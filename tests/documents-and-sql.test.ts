@@ -222,7 +222,7 @@ describe("SQL (PostgreSQL) support", () => {
     } finally {
       await pg.close();
     }
-  });
+  }, 20_000);
 
   it("extracts static SQL schema hints for CodeMirror autocomplete and merges live schema", () => {
     const hints = parseSqlSchemaHints([

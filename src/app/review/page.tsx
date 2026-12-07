@@ -1,61 +1,105 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { DailyGoalPill } from "@/components/DailyGoalPill";
 import { Drill, ResultCells, type DrillResult } from "@/components/Drill";
+import { MistakesPanel } from "@/components/MistakesPanel";
 import { StartSession } from "@/components/StartSession";
-import { Button, Card, Icon, Kbd, KeyHandler, LinkButton, Loading, Notice, Page, PanelTitle, StatusItem, TopNav } from "@/components/ui";
+import { Button, Card, Count, cx, Icon, Kbd, KeyHandler, LinkButton, Loading, Notice, Page, PanelTitle, StatusItem, TopNav } from "@/components/ui";
 import { notifyChanged } from "@/components/workbench-context";
 import { api, plural } from "@/lib/api";
 import type { DrillItem, TutorReview } from "@/lib/types";
 
 type Stage = "intro" | "drill" | "end";
+type Filter = "all" | "review" | "mistakes";
+type View = "queue" | "mistakes";
 
 export default function ReviewPage() {
   const [topic, setTopic] = useState<number | null | undefined>(undefined);
-  const [data, setData] = useState<{ items: DrillItem[]; tutorOnly: TutorReview[] } | null>(null);
+  const [view, setView] = useState<View>("queue");
+  const [data, setData] = useState<{ items: DrillItem[]; tutorOnly: TutorReview[]; counts?: { review: number; mistakes: number } } | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [mistakeTotal, setMistakeTotal] = useState<number | null>(null);
+  const [mistakesDrilling, setMistakesDrilling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>("intro");
+  const [quickSlice, setQuickSlice] = useState<number | null>(null);
+  const autoQuickRef = useRef(false);
   const [results, setResults] = useState<DrillResult[]>([]);
   const [tutor, setTutor] = useState<number | null>(null);
 
   const load = useCallback(async (t: number | null) => {
     setError(null);
     try {
-      setData(await api(`/api/practice?mode=review${t ? `&topic=${t}` : ""}`));
+      const r = await api<{ items: DrillItem[]; tutorOnly: TutorReview[]; counts?: { review: number; mistakes: number } }>(`/api/practice?mode=today${t ? `&topic=${t}` : ""}`);
+      setData(r);
+      if (r.counts) setMistakeTotal(r.counts.mistakes);
+      if (autoQuickRef.current && r.items.length > 0) {
+        autoQuickRef.current = false;
+        setQuickSlice(3);
+        setResults([]);
+        setStage("drill");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
   useEffect(() => {
-    const t = Number(new URLSearchParams(window.location.search).get("topic")) || null;
+    const q = new URLSearchParams(window.location.search);
+    const t = Number(q.get("topic")) || null;
+    if (q.get("view") === "mistakes") setView("mistakes");
+    if (q.get("quick") === "1") {
+      autoQuickRef.current = true;
+      q.delete("quick");
+      const next = q.toString();
+      window.history.replaceState(null, "", next ? `/review?${next}` : "/review");
+    }
     setTopic(t);
     load(t);
   }, [load]);
 
-  const items = data?.items ?? [];
+  const allItems = data?.items ?? [];
+  const reviewCount = data?.counts?.review ?? allItems.filter((i) => i.source !== "mistake").length;
+  const mistakeCount = data?.counts?.mistakes ?? allItems.filter((i) => i.source === "mistake").length;
+  const activeFilter: Filter =
+    filter === "review" && reviewCount === 0
+      ? "all"
+      : filter === "mistakes" && mistakeCount === 0
+        ? "all"
+        : filter;
+  const items =
+    activeFilter === "review"
+      ? allItems.filter((i) => i.source !== "mistake")
+      : activeFilter === "mistakes"
+        ? allItems.filter((i) => i.source === "mistake")
+        : allItems;
   const tutorOnly = data?.tutorOnly ?? [];
-  const topics = new Map<number, { title: string; n: number; overdue: number }>();
+  const topics = new Map<number, { title: string; n: number; mistakes: number; overdue: number }>();
   for (const it of items) {
-    const t = topics.get(it.topic.id) ?? { title: it.topic.title, n: 0, overdue: 0 };
+    const t = topics.get(it.topic.id) ?? { title: it.topic.title, n: 0, mistakes: 0, overdue: 0 };
     t.n++;
+    if (it.source === "mistake") t.mistakes++;
     t.overdue = Math.max(t.overdue, it.overdueDays ?? 0);
     topics.set(it.topic.id, t);
   }
-  const scoped = topic ? (items[0]?.topic.title ?? tutorOnly[0]?.title) : null;
+  const scoped = topic ? (allItems[0]?.topic.title ?? tutorOnly[0]?.title) : null;
   const right = results.filter((r) => r.outcome === "correct").length;
   const wrong = results.filter((r) => r.outcome === "wrong" || r.outcome === "partial").length;
 
   const begin = () => {
+    setQuickSlice(null);
     setResults([]);
     setStage("drill");
   };
   const again = async () => {
+    setQuickSlice(null);
     setStage("intro");
     setData(null);
     await load(topic ?? null);
   };
+  const drillItems = quickSlice ? items.slice(0, quickSlice) : items;
 
   return (
     <>
@@ -63,6 +107,7 @@ export default function ReviewPage() {
         tab="Повторение"
         icon="clock"
         crumbs={[{ label: scoped ? `Повторение: ${scoped}` : "Повторение на сегодня" }]}
+        right={<DailyGoalPill />}
         status={
           data && (
             <>
@@ -79,18 +124,62 @@ export default function ReviewPage() {
         }
       />
       <Page narrow>
-        <h1 className="text-[26px] leading-tight font-normal text-bright">{scoped ? `Повторение: ${scoped}` : "Повторение на сегодня"}</h1>
+        {!scoped && stage !== "drill" && !mistakesDrilling && (
+          <div className="mb-5 flex gap-1 overflow-x-auto border-b border-border" role="tablist" aria-label="Режим повторения">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === "queue"}
+              onClick={() => setView("queue")}
+              className={cx(
+                "-mb-px flex min-h-9 shrink-0 items-center gap-1.5 border-b px-3 text-[13px] whitespace-nowrap transition-colors",
+                view === "queue" ? "border-accent font-medium text-bright" : "border-transparent text-muted hover:text-bright",
+              )}
+            >
+              <Icon name="clock" size={14} className={view === "queue" ? "text-accent" : ""} />
+              <span>Очередь на сегодня</span>
+              {allItems.length > 0 && <Count n={allItems.length} active={view === "queue"} />}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === "mistakes"}
+              onClick={() => setView("mistakes")}
+              className={cx(
+                "-mb-px flex min-h-9 shrink-0 items-center gap-1.5 border-b px-3 text-[13px] whitespace-nowrap transition-colors",
+                view === "mistakes" ? "border-accent font-medium text-bright" : "border-transparent text-muted hover:text-bright",
+              )}
+            >
+              <Icon name="target" size={14} className={view === "mistakes" ? "text-accent" : ""} />
+              <span>Список ошибок</span>
+              {(mistakeTotal ?? mistakeCount) > 0 && <Count n={mistakeTotal ?? mistakeCount} active={view === "mistakes"} />}
+            </button>
+          </div>
+        )}
+        <h1 className="text-[26px] leading-tight font-normal text-bright">
+          {view === "mistakes" ? "Список ошибок" : scoped ? `Повторение: ${scoped}` : "Повторение на сегодня"}
+        </h1>
         <p className="mt-1 mb-6 max-w-[64ch] text-muted">
-          Вопросы из прошлых уроков по идеям, которые пора освежить. Отвечаешь без репетитора, это бесплатно и быстро; каждый ответ сдвигает следующее повторение.
+          {view === "mistakes"
+            ? "Вопросы, на которые ты ответил неверно или частично. Можно решить заново сразу или разобрать конкретную ошибку в диалоге с репетитором."
+            : "Единая очередь: идеи и карточки по расписанию FSRS плюс свежие ошибки. Без репетитора, бесплатно и быстро — каждый верный ответ двигает расписание и закрывает ошибку."}
         </p>
+        {view === "mistakes" ? (
+          <MistakesPanel
+            initialTopic={topic ?? null}
+            onCountChange={setMistakeTotal}
+            onDrillActive={setMistakesDrilling}
+          />
+        ) : (
+          <>
         {error && <Notice tone="bad">{error}</Notice>}
 
         {!data ? (
           !error && <Loading />
         ) : stage === "drill" ? (
           <Drill
-            items={items}
-            mode="review"
+            items={drillItems}
+            mode={activeFilter === "mistakes" ? "mistakes" : "review"}
             onFinish={(r) => {
               setResults(r);
               setStage("end");
@@ -135,6 +224,31 @@ export default function ReviewPage() {
           </Card>
         ) : (
           <div className="enter space-y-4">
+            {reviewCount > 0 && mistakeCount > 0 && (
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Состав очереди">
+                {(
+                  [
+                    ["all", "Всё", allItems.length],
+                    ["review", "По расписанию", reviewCount],
+                    ["mistakes", "Только ошибки", mistakeCount],
+                  ] as const
+                ).map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={activeFilter === key}
+                    onClick={() => setFilter(key)}
+                    className={cx(
+                      "inline-flex h-8 items-center gap-1.5 rounded-sm border px-2.5 text-[13px] transition-colors",
+                      activeFilter === key ? "border-accent bg-accent-soft text-bright" : "border-border text-muted hover:border-border-strong hover:text-bright",
+                    )}
+                  >
+                    <span>{label}</span>
+                    <Count n={count} active={activeFilter === key} />
+                  </button>
+                ))}
+              </div>
+            )}
             {items.length > 0 && (
               <section className="overflow-hidden rounded-md border border-border bg-surface">
                 <PanelTitle right={<span className="text-xs text-muted">около {Math.max(1, Math.round(items.length * 1.2))} мин</span>}>
@@ -147,6 +261,7 @@ export default function ReviewPage() {
                       <Link href={`/topics/${id}`} className="min-w-0 flex-1 truncate text-bright hover:text-accent">
                         {t.title}
                       </Link>
+                      {t.mistakes > 0 && <span className="shrink-0 text-xs text-bad">ошибок: {t.mistakes}</span>}
                       {t.overdue > 0 && <span className="shrink-0 text-xs text-warn">просрочено до {t.overdue} дн.</span>}
                       <span className="shrink-0 text-xs text-muted tabular-nums">{t.n}</span>
                     </li>
@@ -184,6 +299,8 @@ export default function ReviewPage() {
             )}
             {items.length > 0 && <KeyHandler onKey={(e, typing) => !typing && e.key === "Enter" && (e.target as HTMLElement)?.tagName !== "BUTTON" && (e.preventDefault(), begin())} />}
           </div>
+        )}
+          </>
         )}
       </Page>
       <StartSession topicId={tutor ?? 0} kind={tutor ? "review" : null} onClose={() => setTutor(null)} />
