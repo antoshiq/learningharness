@@ -7,6 +7,7 @@
 // compact stubs while keeping strict tool_use / tool_result pairing intact.
 import { renderConversation, toolInstructions } from "../llm/text-tools";
 import { isImage, isText, isToolResult, isToolUse, type Block, type ChatMsg, type ToolDef } from "../llm/types";
+import { isHiddenText } from "./state";
 
 export const CONTEXT_LIMIT_CHARS = 1_000_000;
 export const CONTEXT_WARN_CHARS = 800_000;
@@ -14,8 +15,10 @@ export const CONTEXT_CRITICAL_CHARS = 900_000;
 
 /** Last N messages stay verbatim (roughly 2–4 learner/tutor exchanges). */
 const RECENT_MESSAGES = 8;
-/** Even inside the recent window, keep at most this many full read_book / read_file dumps. */
-const KEEP_RECENT_HEAVY_READS = 2;
+/** Even inside the recent window, keep at most this many turns of full read_book dumps. */
+const KEEP_RECENT_BOOK_TURNS = 2;
+/** Inside the recent window, keep recent read_file dumps up to this char budget (latest message is always kept in full). */
+const KEEP_RECENT_FILE_CHARS = 80_000;
 
 const PLAN_BLOCK_RE = /План \(✓ освоен, ◐ в процессе, ○ новый, 🔒 предпосылки не освоены\):[\s\S]*?(?:Доступны сейчас: [^\n]+|Все узлы освоены\.)/g;
 
@@ -138,19 +141,20 @@ export function compactMessagesForLlm(messages: ChatMsg[]): ChatMsg[] {
 
   const toolById = new Map<string, { name: string; input: unknown }>();
   const invalidToolIds = new Set<string>();
-  const readBookIds: string[] = [];
-  const readFileIds: string[] = [];
+  const readBookMsgIndices: number[] = [];
+  const readFileEntries: { msgIdx: number; id: string; len: number }[] = [];
   let lastPlanMsgIdx = -1;
 
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
+    let hasReadBook = false;
     for (const b of m.content) {
       if (isToolUse(b)) {
         toolById.set(b.id, { name: b.name, input: b.input });
       } else if (isToolResult(b)) {
         const meta = toolById.get(b.tool_use_id);
-        if (meta?.name === "read_book") readBookIds.push(b.tool_use_id);
-        else if (meta?.name === "read_file") readFileIds.push(b.tool_use_id);
+        if (meta?.name === "read_book") hasReadBook = true;
+        else if (meta?.name === "read_file") readFileEntries.push({ msgIdx: i, id: b.tool_use_id, len: b.content.length });
         if (b.is_error && b.content.includes("Вопрос не показан ученику")) {
           invalidToolIds.add(b.tool_use_id);
         }
@@ -161,11 +165,27 @@ export function compactMessagesForLlm(messages: ChatMsg[]): ChatMsg[] {
         PLAN_BLOCK_RE.lastIndex = 0;
       }
     }
+    if (hasReadBook) readBookMsgIndices.push(i);
   }
 
-  const keepBookIds = new Set(readBookIds.slice(-KEEP_RECENT_HEAVY_READS));
-  const keepFileIds = new Set(readFileIds.slice(-KEEP_RECENT_HEAVY_READS));
+  const lastIdx = messages.length - 1;
   const recentStart = Math.max(0, messages.length - RECENT_MESSAGES);
+  const keepBookMsgIndices = new Set(readBookMsgIndices.slice(-KEEP_RECENT_BOOK_TURNS));
+  const keepFileIds = new Set<string>();
+  let recentFileChars = 0;
+  for (let k = readFileEntries.length - 1; k >= 0; k--) {
+    const entry = readFileEntries[k];
+    if (entry.msgIdx === lastIdx) {
+      keepFileIds.add(entry.id);
+      recentFileChars += entry.len;
+      continue;
+    }
+    if (entry.msgIdx < recentStart) break;
+    if (recentFileChars + entry.len <= KEEP_RECENT_FILE_CHARS) {
+      keepFileIds.add(entry.id);
+      recentFileChars += entry.len;
+    }
+  }
 
   return messages.map((m, i): ChatMsg => {
     const isOld = i < recentStart;
@@ -211,19 +231,21 @@ export function compactMessagesForLlm(messages: ChatMsg[]): ChatMsg[] {
       }
       PLAN_BLOCK_RE.lastIndex = 0;
 
-      if (name === "read_book" && next.length > 600 && (isOld || !keepBookIds.has(b.tool_use_id))) {
-        next = summarizeBookResult(inputObj, b.content.length);
-      } else if (name === "read_file" && next.length > 600 && (isOld || !keepFileIds.has(b.tool_use_id))) {
-        next = summarizeFileResult(inputObj, b.content.length);
-      } else if (isOld) {
-        if ((name === "search_book" || name === "search_code" || name === "list_dir") && next.length > 400) {
-          next = `[результат ${name} скрыт (${b.content.length} симв.); при необходимости вызови снова]`;
-        } else if (name === "run_python" && next.length > 350) {
-          next = `${next.slice(0, 200)}\n… [вывод run_python сокращён, всего ${b.content.length} симв.]`;
-        } else if (invalidToolIds.has(b.tool_use_id) && next.length > 250) {
-          next = clip(next, 200);
-        } else if (name === "ask_question" && next.length > 1600) {
-          next = compactOldAnswerResult(next);
+      if (i !== lastIdx) {
+        if (name === "read_book" && next.length > 600 && (isOld || !keepBookMsgIndices.has(i))) {
+          next = summarizeBookResult(inputObj, b.content.length);
+        } else if (name === "read_file" && next.length > 600 && (isOld || !keepFileIds.has(b.tool_use_id))) {
+          next = summarizeFileResult(inputObj, b.content.length);
+        } else if (isOld) {
+          if ((name === "search_book" || name === "search_code" || name === "list_dir") && next.length > 400) {
+            next = `[результат ${name} скрыт (${b.content.length} симв.); при необходимости вызови снова]`;
+          } else if (name === "run_python" && next.length > 350) {
+            next = `${next.slice(0, 200)}\n… [вывод run_python сокращён, всего ${b.content.length} симв.]`;
+          } else if (invalidToolIds.has(b.tool_use_id) && next.length > 250) {
+            next = clip(next, 200);
+          } else if (name === "ask_question" && next.length > 1600) {
+            next = compactOldAnswerResult(next);
+          }
         }
       }
 
@@ -264,4 +286,32 @@ export function measureSessionContext(system: string, messages: ChatMsg[], tools
     criticalAt: CONTEXT_CRITICAL_CHARS,
     level,
   };
+}
+
+/**
+ * Build learner-visible lesson transcript for the side assistant, never exposing
+ * answer keys and masking the currently pending question so the side model
+ * cannot leak solutions or reference hidden prompt constraints.
+ */
+export function buildSideLessonContext(messages: ChatMsg[], pendingToolUseId?: string | null): string {
+  const visible: string[] = [];
+  for (const m of messages) {
+    for (const b of m.content) {
+      if (isText(b) && !isHiddenText(b.text)) {
+        visible.push(`${m.role === "user" ? "Ученик" : "Репетитор"}: ${b.text}`);
+      } else if (isToolUse(b) && b.name === "ask_question") {
+        if (pendingToolUseId && b.id === pendingToolUseId) {
+          visible.push("[сейчас открыт нерешённый вопрос репетитора — его условие скрыто для защиты от спойлеров]");
+          continue;
+        }
+        const q = b.input as { prompt?: string; options?: string[]; code?: string; kind?: string };
+        visible.push(
+          `Вопрос репетитора: ${q.prompt ?? ""}` +
+            (q.options ? `\nВарианты: ${q.options.join(" | ")}` : "") +
+            (q.code && q.kind !== "code" ? `\nКод:\n${q.code}` : ""),
+        );
+      }
+    }
+  }
+  return visible.slice(-16).join("\n\n").slice(-16000);
 }

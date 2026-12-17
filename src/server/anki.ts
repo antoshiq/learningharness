@@ -2,7 +2,7 @@
 // Anki's file headers (File → Import in Anki 2.1.55+ reads the deck name and
 // that the fields are HTML). Formulas become Anki's MathJax \( … \) and \[ … \].
 import { and, eq, isNotNull } from "drizzle-orm";
-import { parsonsLines } from "@/lib/grading";
+import { fillCloze, parsonsLines, primaryClozeAnswers } from "@/lib/grading";
 import type { Question } from "@/lib/types";
 import { getDb, schema } from "./db";
 import { questionKey } from "./questions";
@@ -47,6 +47,12 @@ export function ankiNote(q: Question): [string, string] {
       break;
     case "parsons":
       back = code(q.language, parsonsLines(q.solution ?? "").join("\n"));
+      break;
+    case "cloze":
+      front += "\n\n" + (q.language ? code(q.language, q.template ?? "") : (q.template ?? ""));
+      back = q.language
+        ? code(q.language, fillCloze(q.template ?? "", primaryClozeAnswers(q.blanks ?? [])))
+        : fillCloze(q.template ?? "", primaryClozeAnswers(q.blanks ?? []));
       break;
     default:
       back = q.reference_answer ?? "";

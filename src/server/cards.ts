@@ -66,7 +66,13 @@ export async function makeSessionCards(sessionId: number, count = 4): Promise<{ 
   if (!topic) throw new Error("Тема не найдена");
 
   const attempts = db.select().from(schema.attempts).where(eq(schema.attempts.sessionId, sessionId)).all();
-  const wrongOnes = attempts.filter((a) => a.outcome === "wrong" || a.outcome === "partial");
+  const wrongOnes = attempts
+    .filter((a) => (a.outcome === "wrong" || a.outcome === "partial") && a.misconceptionType !== "invalid_question")
+    .sort((a, b) => {
+      // Confident wrong answers (3/3) get top priority — these are hidden blind spots.
+      const score = (x: typeof a) => (x.outcome === "wrong" && x.confidence === 3 ? 3 : x.outcome === "wrong" ? 2 : 1);
+      return score(b) - score(a);
+    });
   const plan = planView(db, topic.id);
   const keys = new Set(plan.map((n) => n.key));
 
@@ -74,9 +80,15 @@ export async function makeSessionCards(sessionId: number, count = 4): Promise<{ 
   if (session.summary?.weak?.length) lines.push(`Слабые места сессии: ${session.summary.weak.join("; ")}.`);
   if (session.summary?.learned?.length) lines.push(`Изучено в сессии: ${session.summary.learned.join("; ")}.`);
   if (wrongOnes.length) {
-    lines.push("Ошибки ученика в этой сессии:");
-    for (const a of wrongOnes.slice(0, 8)) {
-      lines.push(`- [${a.nodeKey ?? "общее"}] ${a.question.prompt.slice(0, 220)}${a.misconception ? ` (причина: ${a.misconception})` : ""}`);
+    lines.push("Ошибки ученика в этой сессии (приоритет — уверенные ошибки и реальные заблуждения):");
+    for (const a of wrongOnes.slice(0, 10)) {
+      const conf = a.confidence === 3 && a.outcome === "wrong" ? " [УВЕРЕННАЯ ОШИБКА 3/3]" : "";
+      const reason = a.misconception
+        ? ` (${a.misconceptionType ? `${a.misconceptionType}: ` : ""}${a.misconception})`
+        : a.misconceptionType
+          ? ` (${a.misconceptionType})`
+          : "";
+      lines.push(`- [${a.nodeKey ?? "общее"}]${conf} ${a.question.prompt.slice(0, 220)}${reason}`);
     }
   }
   if (plan.length) {
@@ -92,7 +104,7 @@ export async function makeSessionCards(sessionId: number, count = 4): Promise<{ 
         content: [
           {
             type: "text",
-            text: `${lines.join("\n")}\n\nСделай ${targetCount} точечных карточек для закрепления именно слабых мест и ключевых идей этой сессии (в новых формулировках).`,
+            text: `${lines.join("\n")}\n\nСделай ${targetCount} точечных карточек. В первую очередь бей ровно по реальным ошибкам и заблуждениям из списка выше (особенно по уверенным ошибкам 3/3), формулируя новые короткие проверки, а не общие определения.`,
           },
         ],
       },

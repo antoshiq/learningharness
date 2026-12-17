@@ -140,6 +140,98 @@ describe("context optimization and estimation", () => {
     expect(compacted[6].content[0].type === "tool_result" && compacted[6].content[0].content).toBe(chunk);
   });
 
+  it("never collapses parallel read_file or read_book results in the latest unread tool_result message", () => {
+    const fileBody = (name: string) => `${name}\n` + "x = 1\n".repeat(200);
+    const paths = ["requirements.txt", "app/main.py", "app/database.py", "app/db.py", "app/db_api.py", "app/dependencies.py"];
+    const messages: ChatMsg[] = [
+      { role: "user", content: [{ type: "text", text: "[система] Начинай." }] },
+      {
+        role: "assistant",
+        content: paths.map((p, i) => ({ type: "tool_use" as const, id: `f${i}`, name: "read_file", input: { path: p } })),
+      },
+      {
+        role: "user",
+        content: paths.map((p, i) => ({ type: "tool_result" as const, tool_use_id: `f${i}`, content: fileBody(p) })),
+      },
+    ];
+    const compacted = compactMessagesForLlm(messages);
+    for (let i = 0; i < paths.length; i++) {
+      const block = compacted[2].content[i];
+      expect(block.type === "tool_result" && block.content).toBe(fileBody(paths[i]));
+    }
+
+    // Parallel read_book in the latest message must also stay intact
+    const chunk = "Страница учебника. ".repeat(300);
+    const bookMsgs: ChatMsg[] = [
+      { role: "user", content: [{ type: "text", text: "Начинай" }] },
+      {
+        role: "assistant",
+        content: [1, 2, 3, 4].map((n) => ({
+          type: "tool_use" as const,
+          id: `b${n}`,
+          name: "read_book",
+          input: { book_id: 1, page_from: n, page_to: n },
+        })),
+      },
+      {
+        role: "user",
+        content: [1, 2, 3, 4].map((n) => ({ type: "tool_result" as const, tool_use_id: `b${n}`, content: `${n}:${chunk}` })),
+      },
+    ];
+    const compactedBooks = compactMessagesForLlm(bookMsgs);
+    for (let i = 0; i < 4; i++) {
+      const block = compactedBooks[2].content[i];
+      expect(block.type === "tool_result" && block.content).toBe(`${i + 1}:${chunk}`);
+    }
+  });
+
+  it("keeps multi-step recent read_file batches within budget and collapses older ones beyond budget", () => {
+    const small = (name: string) => `${name}\n` + "a = 1\n".repeat(200); // ~1.2k chars
+    const huge = "line\n".repeat(10_000); // 50k chars
+    const messages: ChatMsg[] = [
+      { role: "user", content: [{ type: "text", text: "Начинай" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "h1", name: "read_file", input: { path: "huge1.py" } },
+          { type: "tool_use", id: "h2", name: "read_file", input: { path: "huge2.py" } },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "h1", content: huge },
+          { type: "tool_result", tool_use_id: "h2", content: huge },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "s1", name: "read_file", input: { path: "a.py" } },
+          { type: "tool_use", id: "s2", name: "read_file", input: { path: "b.py" } },
+          { type: "tool_use", id: "s3", name: "read_file", input: { path: "c.py" } },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "s1", content: small("a.py") },
+          { type: "tool_result", tool_use_id: "s2", content: small("b.py") },
+          { type: "tool_result", tool_use_id: "s3", content: small("c.py") },
+        ],
+      },
+    ];
+    const compacted = compactMessagesForLlm(messages);
+    // Latest batch is always kept in full
+    expect(compacted[4].content[0].type === "tool_result" && compacted[4].content[0].content).toBe(small("a.py"));
+    expect(compacted[4].content[1].type === "tool_result" && compacted[4].content[1].content).toBe(small("b.py"));
+    expect(compacted[4].content[2].type === "tool_result" && compacted[4].content[2].content).toBe(small("c.py"));
+    // h2 fits in the 80k budget (50k + 3.6k <= 80k), h1 exceeds it and is collapsed
+    expect(compacted[2].content[1].type === "tool_result" && compacted[2].content[1].content).toBe(huge);
+    expect(compacted[2].content[0].type === "tool_result" && compacted[2].content[0].content).toContain("huge1.py");
+    expect(compacted[2].content[0].type === "tool_result" && compacted[2].content[0].content).toContain("прочитан ранее");
+  });
+
   it("classifies context thresholds (ok / warn at 800k / critical at 900k)", () => {
     const ok = measureSessionContext("sys", [{ role: "user", content: [{ type: "text", text: "a".repeat(10_000) }] }], []);
     expect(ok.level).toBe("ok");

@@ -3,9 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { Rating } from "ts-fsrs";
-import { gradeAuto, normalizeOutput, parsonsLines, seededShuffle } from "@/lib/grading";
+import { fillCloze, gradeAuto, matchClozeBlank, normalizeOutput, parsonsLines, primaryClozeAnswers, seededShuffle, splitCloze } from "@/lib/grading";
 import { isAvailable, topoOrder, validatePlan } from "@/lib/plan";
-import { formatCapstoneGoal, formatDrillGoal, parseSessionMode } from "@/lib/session-modes";
+import { formatCapstoneGoal, formatDrillGoal, formatExamPrepGoal, parseSessionMode } from "@/lib/session-modes";
 import { nextStatus, ratingFor, schedule } from "@/server/mastery";
 import { toOpenAiMessages } from "@/server/llm/openai";
 import { normalizeRel, scanRepo } from "@/server/repo/scan";
@@ -60,6 +60,28 @@ describe("grading", () => {
     expect(gradeAuto(q({ kind: "free", reference_answer: "x" }), { text: "y" })).toBeNull();
     expect(gradeAuto(q({ kind: "math", reference_answer: "x" }), { text: "y" })).toBeNull();
   });
+  it("grades non-runnable and runnable cloze questions", () => {
+    expect(splitCloze("A ___ B ___ C")).toEqual(["A ", " B ", " C"]);
+    expect(primaryClozeAnswers(["pop|del", "commit"])).toEqual(["pop", "commit"]);
+    expect(fillCloze("d.___(k)\ndb.___()", ["pop", "commit"])).toBe("d.pop(k)\ndb.commit()");
+    expect(matchClozeBlank("DEL", "pop|del", false)).toBe(true);
+    expect(matchClozeBlank("DEL", "pop|del", true)).toBe(false);
+
+    const textCloze = q({ kind: "cloze", template: "Откат — ___, фиксация — ___.", blanks: ["rollback|откат", "commit"] });
+    expect(gradeAuto(textCloze, { blanks: ["ROLLBACK", " commit "] })).toBe("correct");
+    expect(gradeAuto(textCloze, { blanks: ["откат", "commit"] })).toBe("correct");
+    expect(gradeAuto(textCloze, { blanks: ["close", "commit"] })).toBe("wrong");
+
+    const codeCloze = q({
+      kind: "cloze",
+      language: "python",
+      template: "def f(d, k): return d.___(k, None)",
+      blanks: ["get"],
+      tests: "assert f({'a': 1}, 'b') is None",
+    });
+    expect(gradeAuto(codeCloze, { blanks: ["get"], run: { ok: true, stdout: "", error: null } })).toBe("correct");
+    expect(gradeAuto(codeCloze, { blanks: ["pop"], run: { ok: false, stdout: "", error: "AssertionError" } })).toBe("wrong");
+  });
   it("normalizes output and never shuffles into the solved order", () => {
     expect(normalizeOutput("a  \r\nb\n\n")).toBe("a\nb");
     for (let seed = 1; seed < 50; seed++) {
@@ -107,11 +129,14 @@ describe("mastery", () => {
     // Requiring 2 confirmations holds at learning on the 1st clean answer and promotes on the 2nd.
     expect(nextStatus("new", "correct", { correctAfter: 1, requiredConfirmations: 2 })).toBe("learning");
     expect(nextStatus("learning", "correct", { correctAfter: 2, requiredConfirmations: 2 })).toBe("mastered");
+    // 2 choice-only answers stay in learning until at least one non-choice confirmation exists.
+    expect(nextStatus("learning", "correct", { correctAfter: 2, requiredConfirmations: 2, hasNonChoice: false })).toBe("learning");
+    expect(nextStatus("learning", "correct", { correctAfter: 2, requiredConfirmations: 2, hasNonChoice: true })).toBe("mastered");
   });
 });
 
-describe("session special modes (drill sprint & capstone)", () => {
-  it("formats and parses drill sprint and capstone goals", () => {
+describe("session special modes (drill sprint, exam prep & capstone)", () => {
+  it("formats and parses drill sprint, exam prep and capstone goals", () => {
     const drill = formatDrillGoal({ count: 7, target: "JOIN в SQL", nodeKey: "sql-joins" });
     expect(parseSessionMode(drill)).toEqual({ type: "drill", count: 7, target: "JOIN в SQL", nodeKey: "sql-joins" });
 
@@ -120,6 +145,10 @@ describe("session special modes (drill sprint & capstone)", () => {
 
     const cap = formatCapstoneGoal("Мини-сервис с Docker");
     expect(parseSessionMode(cap)).toEqual({ type: "capstone", focus: "Мини-сервис с Docker" });
+
+    const exam = formatExamPrepGoal("Все темы контрольной");
+    expect(parseSessionMode(exam)).toEqual({ type: "exam_prep", focus: "Все темы контрольной" });
+    expect(parseSessionMode("[К контрольной] 12 примеров")).toEqual({ type: "exam_prep", focus: "12 примеров" });
 
     expect(parseSessionMode("Обычная цель урока")).toBeNull();
   });

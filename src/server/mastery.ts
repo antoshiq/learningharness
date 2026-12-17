@@ -37,10 +37,12 @@ export function schedule(card: FsrsCardJson | null, rating: Grade, now: Date): {
 export interface NextStatusOptions {
   hintsUsed?: number;
   confidence?: number | null;
-  /** Total correct answers on this node including the current one. */
+  /** Total clean (unaided, non-guessed) correct answers on this node including the current one. */
   correctAfter?: number;
-  /** How many confirmations are needed to promote a non-mastered node to mastered (default 1). */
+  /** How many clean confirmations are needed to promote a non-mastered node to mastered (default 1). */
   requiredConfirmations?: number;
+  /** When requiredConfirmations >= 2, whether at least one clean confirmation was a non-choice format. */
+  hasNonChoice?: boolean;
 }
 
 export function nextStatus(prev: NodeStatus, outcome: Outcome, opts?: NextStatusOptions): NodeStatus {
@@ -53,6 +55,7 @@ export function nextStatus(prev: NodeStatus, outcome: Outcome, opts?: NextStatus
     const req = opts?.requiredConfirmations ?? 1;
     const count = opts?.correctAfter ?? req;
     if (prev !== "mastered" && count < req) return "learning";
+    if (prev !== "mastered" && req >= 2 && opts?.hasNonChoice === false) return "learning";
     return "mastered";
   }
   return prev;
@@ -66,8 +69,8 @@ export function applyAttempt(db: Db, attemptId: number, now = new Date()): strin
   const a = db.select().from(schema.attempts).where(eq(schema.attempts.id, attemptId)).get();
   if (!a || a.masteryApplied || !a.outcome || a.outcome === "skipped") return null;
   db.update(schema.attempts).set({ masteryApplied: true }).where(eq(schema.attempts.id, attemptId)).run();
-  // A prediction made before the explanation says nothing about mastery.
-  if (a.purpose === "predict" || !a.nodeKey || a.topicId == null) return null;
+  // Predictions before explanation and foundational pit-stops never alter the target node's mastery.
+  if (a.purpose === "predict" || a.purpose === "prerequisite" || !a.nodeKey || a.topicId == null) return null;
 
   const node = db
     .select()
@@ -100,7 +103,24 @@ export function applyAttempt(db: Db, attemptId: number, now = new Date()): strin
     if (immersion || getPracticeIntensity() === "high") requiredConfirmations = 2;
   }
 
-  return applyRating(db, node, a.outcome, a.hintsUsed, a.confidence, now, { requiredConfirmations });
+  let hasNonChoice = true;
+  if (requiredConfirmations >= 2 && a.outcome === "correct") {
+    const prior = db
+      .select({ kind: schema.attempts.kind, hintsUsed: schema.attempts.hintsUsed, confidence: schema.attempts.confidence, outcome: schema.attempts.outcome, purpose: schema.attempts.purpose })
+      .from(schema.attempts)
+      .where(and(eq(schema.attempts.topicId, a.topicId), eq(schema.attempts.nodeKey, a.nodeKey)))
+      .all();
+    hasNonChoice = prior.some(
+      (r) =>
+        r.outcome === "correct" &&
+        r.purpose !== "predict" &&
+        (r.hintsUsed ?? 0) === 0 &&
+        r.confidence !== 1 &&
+        r.kind !== "choice",
+    );
+  }
+
+  return applyRating(db, node, a.outcome, a.hintsUsed, a.confidence, now, { requiredConfirmations, hasNonChoice });
 }
 
 type NodeRow = typeof schema.nodes.$inferSelect;
@@ -113,19 +133,22 @@ export function applyRating(
   hintsUsed: number,
   confidence: number | null,
   now = new Date(),
-  opts?: { requiredConfirmations?: number },
+  opts?: { requiredConfirmations?: number; hasNonChoice?: boolean },
 ): string | null {
   const rating = ratingFor(outcome, hintsUsed, confidence);
   if (rating === null) return null;
   const { card, dueAt } = schedule(node.card ?? null, rating, now);
-  const nextCorrect = node.correctCount + (outcome === "correct" ? 1 : 0);
-  const req = opts?.requiredConfirmations ?? 1;
   const aided = outcome === "correct" && (hintsUsed > 0 || confidence === 1);
+  // Only clean (unaided, non-guessed) correct answers advance confirmation count toward mastery.
+  const nextCorrect = node.correctCount + (outcome === "correct" && !aided ? 1 : 0);
+  const req = opts?.requiredConfirmations ?? 1;
+  const hasNonChoice = opts?.hasNonChoice ?? true;
   const status = nextStatus(node.status, outcome, {
     hintsUsed,
     confidence,
     correctAfter: nextCorrect,
     requiredConfirmations: req,
+    hasNonChoice,
   });
   db.update(schema.nodes)
     .set({
@@ -141,6 +164,9 @@ export function applyRating(
   if (aided) return `узел ${node.key}: в процессе (ответ с подсказкой или наугад — нужна самостоятельная проверка без подсказок)`;
   if (outcome === "correct" && req > 1 && nextCorrect < req) {
     return `узел ${node.key}: в процессе (подтверждений ${nextCorrect}/${req} — дай ещё одну задачу другого типа на закрепление)`;
+  }
+  if (outcome === "correct" && req >= 2 && !hasNonChoice) {
+    return `узел ${node.key}: в процессе (все верные ответы пока только choice — дай одну проверку другого формата: cloze, code, find_bug, predict_output, parsons, math или free)`;
   }
   const label = status === "learning" ? "в процессе" : "новый";
   return `узел ${node.key}: ${label}`;

@@ -1,7 +1,7 @@
 // Types shared by the server and the browser.
 
-export type QuestionKind = "choice" | "free" | "math" | "code" | "predict_output" | "find_bug" | "parsons";
-export type Purpose = "probe" | "predict" | "check" | "practice" | "review";
+export type QuestionKind = "choice" | "free" | "math" | "code" | "predict_output" | "find_bug" | "parsons" | "cloze";
+export type Purpose = "probe" | "predict" | "check" | "practice" | "review" | "prerequisite";
 export type Language = "python" | "javascript" | "sql";
 export type Outcome = "correct" | "partial" | "wrong" | "skipped";
 
@@ -19,6 +19,7 @@ export const KIND_LABEL: Record<QuestionKind, string> = {
   predict_output: "Предскажи вывод",
   find_bug: "Найди ошибку",
   parsons: "Собери программу",
+  cloze: "Заполни пропуски",
 };
 
 export const PURPOSE_LABEL: Record<Purpose, string> = {
@@ -27,6 +28,7 @@ export const PURPOSE_LABEL: Record<Purpose, string> = {
   check: "Проверка",
   practice: "Практика",
   review: "Повторение",
+  prerequisite: "Пит-стоп: база",
 };
 
 /** Full question as produced by the agent (stored server-side and sent to the browser). */
@@ -42,6 +44,10 @@ export interface Question {
   solution?: string;
   tests?: string;
   distractors?: string[];
+  /** cloze: text or code containing 1–6 `___` blanks */
+  template?: string;
+  /** cloze: expected answers for each `___` (alternatives separated by `|`) */
+  blanks?: string[];
   reference_answer?: string;
   hints?: string[];
   explanation?: string;
@@ -60,10 +66,12 @@ export interface AnswerPayload {
   choice?: number;
   /** free / math / predict_output: typed text */
   text?: string;
-  /** code / find_bug: submitted source */
+  /** code / find_bug / runnable cloze: submitted source */
   code?: string;
   /** parsons: lines in the order chosen */
   lines?: string[];
+  /** cloze: learner entries for each `___` blank */
+  blanks?: string[];
   /** code kinds: result of running submitted code against the tests in the browser */
   run?: RunResult;
   /** predict_output: real program output obtained by running it in the browser */

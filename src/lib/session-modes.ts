@@ -16,10 +16,16 @@ export interface CapstoneConfig {
   focus?: string;
 }
 
-export type SpecialSessionMode = DrillConfig | CapstoneConfig | null;
+export interface ExamPrepConfig {
+  type: "exam_prep";
+  focus?: string;
+}
+
+export type SpecialSessionMode = DrillConfig | CapstoneConfig | ExamPrepConfig | null;
 
 const DRILL_RE = /^\[Тренажёр:\s*(\d+)\s*задач(?:и|а)?(?:\s*·\s*([^\]]+))?\]\s*(.*)$/i;
 const CAPSTONE_RE = /^\[Боевое задание\]\s*(.*)$/i;
+const EXAM_PREP_RE = /^\[(?:По списку|К контрольной)\]\s*(.*)$/i;
 
 export function formatDrillGoal(opts: { count: number; target: string; nodeKey?: string }): string {
   const n = Math.max(3, Math.min(15, Math.round(opts.count)));
@@ -29,6 +35,10 @@ export function formatDrillGoal(opts: { count: number; target: string; nodeKey?:
 
 export function formatCapstoneGoal(focus?: string): string {
   return focus?.trim() ? `[Боевое задание] ${focus.trim()}` : "[Боевое задание] Сквозная практическая задача по всей теме";
+}
+
+export function formatExamPrepGoal(focus?: string): string {
+  return focus?.trim() ? `[По списку] ${focus.trim()}` : "[По списку] Охват всех тем и типов задач из материалов";
 }
 
 export function parseSessionMode(goal: string | null | undefined): SpecialSessionMode {
@@ -48,6 +58,13 @@ export function parseSessionMode(goal: string | null | undefined): SpecialSessio
     return {
       type: "capstone",
       focus: cm[1]?.trim() || undefined,
+    };
+  }
+  const em = EXAM_PREP_RE.exec(g);
+  if (em) {
+    return {
+      type: "exam_prep",
+      focus: em[1]?.trim() || undefined,
     };
   }
   return null;

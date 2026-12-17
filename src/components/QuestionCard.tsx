@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { parsonsLines, seededShuffle } from "@/lib/grading";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { fillCloze, matchClozeBlank, parsonsLines, primaryClozeAnswers, seededShuffle, splitCloze } from "@/lib/grading";
 import { runCode, type RunOutcome } from "@/lib/runner";
 import { KIND_LABEL, LANGUAGE_LABEL, PURPOSE_LABEL, type AnswerPayload, type Outcome, type Question, type TranscriptItem } from "@/lib/types";
 import { openInSandbox } from "@/lib/sandbox";
@@ -23,11 +23,13 @@ export const OUTCOME: Record<Outcome, { label: string; tone: "ok" | "bad" | "war
 };
 
 function Header({ q, outcome, waiting }: { q: Question; outcome?: Outcome | null; waiting?: boolean }) {
+  const isDetour = q.purpose === "prerequisite";
   return (
-    <div className="flex min-h-8 items-center gap-2.5 border-b border-border bg-surface px-3 text-xs">
+    <div className={cx("flex min-h-8 items-center gap-2.5 border-b border-border px-3 text-xs", isDetour ? "bg-warn-soft/50" : "bg-surface")}>
       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
-        <span className="font-semibold text-accent">{PURPOSE_LABEL[q.purpose]}</span>
+        <span className={cx("font-semibold", isDetour ? "text-warn" : "text-accent")}>{PURPOSE_LABEL[q.purpose]}</span>
         <span className="text-muted">{KIND_LABEL[q.kind]}</span>
+        {isDetour && <span className="text-[11px] text-muted">(прогресс основного узла на паузе)</span>}
       </div>
       {outcome ? <Mark tone={OUTCOME[outcome].tone}>{OUTCOME[outcome].label}</Mark> : waiting ? <Badge tone="warn">Ждёт оценки</Badge> : null}
     </div>
@@ -81,6 +83,12 @@ async function prepare(q: Question): Promise<Prep> {
       if (bug.ok) return { state: "invalid", detail: "Программа с ошибкой (code) проходит tests: тесты не ловят ошибку." };
     }
   }
+  if (q.kind === "cloze" && q.language && q.tests) {
+    const filled = fillCloze(q.template ?? "", primaryClozeAnswers(q.blanks ?? []));
+    const sol = await runCode(lang, filled, q.tests);
+    if (sol.infra) return infra(sol);
+    if (!sol.ok) return { state: "invalid", detail: `Эталонные blanks в cloze не проходят tests: ${sol.error}` };
+  }
   return { state: "ready" };
 }
 
@@ -106,13 +114,18 @@ export function ActiveQuestion({
   noHints?: boolean;
 }) {
   const q = item.question;
-  const runnable = q.kind === "code" || q.kind === "find_bug" || q.kind === "predict_output";
+  const runnableCloze = q.kind === "cloze" && !!q.language && !!q.tests;
+  const runnable = q.kind === "code" || q.kind === "find_bug" || q.kind === "predict_output" || runnableCloze;
 
   const [prep, setPrep] = useState<Prep | null>(runnable ? null : { state: "ready" });
   const [choice, setChoice] = useState<number | null>(null);
   const [text, setText] = useState("");
   const answerBox = useRef<HTMLTextAreaElement>(null);
   const [code, setCode] = useState(q.kind === "code" || q.kind === "find_bug" ? (q.code ?? "") : "");
+  const clozeParts = useMemo(() => (q.kind === "cloze" ? splitCloze(q.template ?? "") : []), [q.kind, q.template]);
+  const [blanks, setBlanks] = useState<string[]>(() =>
+    q.kind === "cloze" ? Array.from({ length: Math.max(0, splitCloze(q.template ?? "").length - 1) }, () => "") : [],
+  );
   const [rows, setRows] = useState(() =>
     seededShuffle([...parsonsLines(q.solution ?? ""), ...(q.distractors ?? [])], seed ?? item.attemptId).map((t) => ({ text: t, used: true })),
   );
@@ -202,14 +215,29 @@ export function ActiveQuestion({
       ? choice !== null
       : q.kind === "parsons"
         ? rows.some((r) => r.used)
-        : q.kind === "code" || q.kind === "find_bug"
-          ? code.trim() !== ""
-          : text.trim() !== "");
+        : q.kind === "cloze"
+          ? blanks.length > 0 && blanks.every((b) => b.trim() !== "")
+          : q.kind === "code" || q.kind === "find_bug"
+            ? code.trim() !== ""
+            : text.trim() !== "");
 
   const submit = async () => {
     setProblem(null);
     if (q.kind === "choice") return onAnswer({ choice: choice!, ...common() });
     if (q.kind === "parsons") return onAnswer({ lines: rows.filter((r) => r.used).map((r) => r.text), ...common() });
+    if (q.kind === "cloze") {
+      if (runnableCloze) {
+        const filled = fillCloze(q.template ?? "", blanks);
+        setWorking("submit");
+        const r = await runCode(q.language!, filled, q.tests);
+        setWorking(null);
+        if (r.infra) return setProblem("Не удалось запустить код: " + (r.error ?? ""));
+        setRun(r);
+        setRanCode(filled);
+        return onAnswer({ blanks, code: filled, run: { ok: r.ok, stdout: r.stdout, error: r.error, timedOut: r.timedOut }, ...common() });
+      }
+      return onAnswer({ blanks, ...common() });
+    }
     if (q.kind === "predict_output") return onAnswer({ text, actualOutput: prep.actualOutput, ...common() });
     if (q.kind === "code" || q.kind === "find_bug") {
       setWorking("submit");
@@ -402,6 +430,68 @@ export function ActiveQuestion({
         </div>
       )}
 
+      {q.kind === "cloze" && (
+        <div className="space-y-3">
+          <div className="text-sm text-muted">
+            Заполни {blanks.length === 1 ? "пропуск" : `пропуски (${blanks.length})`} прямо в фрагменте{q.language ? ` (${LANGUAGE_LABEL[q.language]})` : ""}.
+          </div>
+          <div
+            className={cx(
+              "overflow-x-auto rounded-sm border border-border bg-surface p-3 leading-relaxed whitespace-pre-wrap",
+              q.language ? "font-mono text-[13.5px]" : "text-[15px]",
+            )}
+          >
+            {clozeParts.map((part, i) => (
+              <Fragment key={i}>
+                <span>{part}</span>
+                {i < blanks.length && (
+                  <input
+                    type="text"
+                    value={blanks[i] ?? ""}
+                    onChange={(e) => setBlanks((bs) => bs.map((x, k) => (k === i ? e.target.value : x)))}
+                    aria-label={`Пропуск ${i + 1}`}
+                    placeholder={`#${i + 1}`}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    style={{ width: `${Math.max(8, Math.min(34, Math.max((blanks[i] ?? "").length + 2, (primaryClozeAnswers(q.blanks ?? [])[i] ?? "").length + 2)))}ch` }}
+                    className={cx(
+                      "mx-0.5 inline-block rounded-sm border border-accent/60 bg-bg px-1.5 py-0.5 text-bright outline-none focus:border-accent focus:ring-1 focus:ring-accent",
+                      q.language ? "font-mono text-[13.5px]" : "text-[14.5px]",
+                    )}
+                  />
+                )}
+              </Fragment>
+            ))}
+          </div>
+          {q.language && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                small
+                onClick={async () => {
+                  const filled = fillCloze(q.template ?? "", blanks);
+                  setWorking("run");
+                  setRun(await runCode(q.language!, filled));
+                  setRanCode(filled);
+                  setWorking(null);
+                }}
+                disabled={!!working || busy}
+              >
+                <Icon name="play" className="text-ok" />
+                {working === "run" ? "Запускаю…" : "Запустить"}
+              </Button>
+            </div>
+          )}
+          {run && (
+            <div className="space-y-2">
+              {run.stdout && <Output label="Вывод" text={run.stdout} />}
+              {run.error && <Output label={run.errorAt ? `Ошибка в строке ${run.errorAt.line}` : "Ошибка"} text={run.error} tone="bad" />}
+              {!run.stdout && !run.error && <div className="text-sm text-muted">Выполнено без вывода.</div>}
+            </div>
+          )}
+        </div>
+      )}
+
       {q.kind === "parsons" && (
         <div className="space-y-1.5">
           <div className="text-sm text-muted">
@@ -499,7 +589,7 @@ export function ActiveQuestion({
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Button variant="primary" className="w-full sm:w-auto" disabled={!canSubmit} onClick={submit}>
-            {working === "submit" ? "Проверяю…" : (submitLabel ?? (q.kind === "code" || q.kind === "find_bug" ? "Проверить и ответить" : "Ответить"))}
+            {working === "submit" ? "Проверяю…" : (submitLabel ?? (q.kind === "code" || q.kind === "find_bug" || runnableCloze ? "Проверить и ответить" : "Ответить"))}
           </Button>
           <span className="hidden items-center gap-3 text-xs text-muted sm:flex" aria-hidden>
             {q.kind === "choice" && (
@@ -572,6 +662,44 @@ export function AnsweredQuestion({ item }: { item: QItem }) {
           <Output label="Твой порядок" text={(a.lines ?? []).join("\n")} />
           {item.outcome === "wrong" && <Output label="Правильная программа" text={parsonsLines(q.solution ?? "").join("\n")} />}
         </>
+      )}
+      {q.kind === "cloze" && (
+        <div className="space-y-2">
+          <div
+            className={cx(
+              "overflow-x-auto rounded-sm border border-border bg-surface p-3 leading-relaxed whitespace-pre-wrap",
+              q.language ? "font-mono text-[13.5px]" : "text-[15px]",
+            )}
+          >
+            {splitCloze(q.template ?? "").map((part, i, arr) => {
+              const got = a.blanks?.[i] ?? "";
+              const exp = q.blanks?.[i] ?? "";
+              const ok = q.language && q.tests ? item.outcome === "correct" : matchClozeBlank(got, exp, !!q.language);
+              return (
+                <Fragment key={i}>
+                  <span>{part}</span>
+                  {i < arr.length - 1 && (
+                    <span
+                      className={cx(
+                        "mx-0.5 inline-block rounded-sm border px-1.5 py-0.5 font-medium",
+                        ok ? "border-ok/60 bg-ok-soft text-ok" : "border-bad/60 bg-bad-soft text-bad",
+                      )}
+                    >
+                      {got || "___"}
+                    </span>
+                  )}
+                </Fragment>
+              );
+            })}
+          </div>
+          {a.run?.error && <Output label="Результат проверки" text={a.run.error} tone="bad" />}
+          {item.outcome === "wrong" && q.blanks && (
+            <div className="text-xs text-muted">
+              Эталон: {primaryClozeAnswers(q.blanks).map((v, i) => `#${i + 1} «${v}»`).join(" · ")}
+            </div>
+          )}
+          {q.explanation && <Markdown text={q.explanation} className="pt-1 text-sm text-muted" />}
+        </div>
       )}
       {(q.kind === "free" || q.kind === "math") && (
         <div className="rounded-md border border-border bg-surface-2 px-3 py-2">

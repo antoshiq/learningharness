@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { formatCapstoneGoal, formatDrillGoal } from "@/lib/session-modes";
+import { formatCapstoneGoal, formatDrillGoal, formatExamPrepGoal } from "@/lib/session-modes";
 import type { PlanNodeView } from "@/lib/types";
 import { Button, Field, inputClass, Notice, Segmented, Sheet } from "./ui";
 
@@ -23,7 +24,7 @@ const DRILL_COUNTS = [
 ] as const;
 
 type SessionKind = "lesson" | "practice" | "review";
-type PracticeMode = "mixed" | "drill" | "capstone";
+type PracticeMode = "mixed" | "drill" | "exam_prep" | "capstone";
 
 /** Focus ritual before a session: pick focus, practice format, timebox, and optional goal. */
 export function StartSession({
@@ -34,6 +35,7 @@ export function StartSession({
   onStarted,
   canPractice = false,
   canReview = false,
+  dueCardsCount = 0,
   immersion = false,
   plan = [],
 }: {
@@ -48,6 +50,8 @@ export function StartSession({
   canPractice?: boolean;
   /** Whether the topic has due nodes (allows switching focus to tutor review). */
   canReview?: boolean;
+  /** Number of FSRS flashcards due right now for this topic. */
+  dueCardsCount?: number;
   /** Whether this topic/semester runs in MIT Deep Immersion pace. */
   immersion?: boolean;
   /** Plan nodes so the learner can pick a specific node for a Drill Sprint. */
@@ -66,18 +70,17 @@ export function StartSession({
   useEffect(() => {
     if (kind) {
       setSelectedKind(kind);
-      setPracticeMode("mixed");
+      setPracticeMode(canPractice ? "mixed" : "exam_prep");
       setDrillNode("__weak__");
       setDrillCount(7);
       setGoal(initialGoal);
       setMinutes(immersion ? 45 : 25);
     }
-  }, [kind, initialGoal, immersion]);
+  }, [kind, initialGoal, immersion, canPractice]);
 
-  const allowPractice = canPractice || plan.length > 0;
   const focusOptions: [SessionKind, string][] = [
     ["lesson", immersion ? "Интенсив MIT" : "По плану"],
-    ...(allowPractice ? ([["practice", "Практика / Тренажёр"]] as [SessionKind, string][]) : []),
+    ["practice", "Практика / Тренажёр"],
     ...(canReview ? ([["review", "Разбор долгов"]] as [SessionKind, string][]) : []),
   ];
 
@@ -95,6 +98,8 @@ export function StartSession({
             target: node ? node.title : "слабые места и частые ошибки темы",
             nodeKey: node?.key,
           });
+        } else if (practiceMode === "exam_prep") {
+          finalGoal = formatExamPrepGoal(goal);
         } else if (practiceMode === "capstone") {
           finalGoal = formatCapstoneGoal(goal);
         }
@@ -141,7 +146,8 @@ export function StartSession({
                 onChange={setPracticeMode}
                 options={[
                   ...(canPractice ? ([["mixed", "Вперемешку"]] as [PracticeMode, string][]) : []),
-                  ["drill", "Тренажёр (набить руку)"],
+                  ["drill", "Тренажёр"],
+                  ["exam_prep", "По списку"],
                   ["capstone", "Боевое задание"],
                 ]}
               />
@@ -150,9 +156,17 @@ export function StartSession({
                   ? "Задачи вперемешку по пройденным идеям без названия приёма."
                   : practiceMode === "drill"
                     ? "Скоростной спринт без длинных лекций: серия вариативных задач с мгновенной проверкой."
-                    : "Одна сквозная практическая задача, объединяющая 3–5 ключевых узлов темы, с защитой решения."}
+                    : practiceMode === "exam_prep"
+                      ? "Охват всех тем и типов заданий из цели или приложенных материалов за отведённое время, без застревания."
+                      : "Одна сквозная практическая задача, объединяющая 3–5 ключевых узлов темы, с защитой решения."}
               </p>
             </div>
+
+            {practiceMode === "exam_prep" && (
+              <Field label="На чём сделать акцент (необязательно)">
+                <input className={inputClass} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="Например: все 12 типов заданий из приложенного файла" />
+              </Field>
+            )}
 
             {practiceMode === "drill" && (
               <>
@@ -194,6 +208,14 @@ export function StartSession({
         <p className="text-[13px] text-muted">
           Включи на телефоне «Не беспокоить» и закрой лишние вкладки. Посторонние мысли записывай на парковку — вернёмся к ним после.
         </p>
+        {dueCardsCount > 0 && topicId > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-accent/40 bg-accent-soft/50 px-3 py-2 text-xs">
+            <span className="text-bright">К повторению сейчас: {dueCardsCount} карт. (~1–2 мин)</span>
+            <Link href={`/review?topic=${topicId}`} onClick={onClose} className="font-medium text-accent hover:underline">
+              Прогнать перед уроком →
+            </Link>
+          </div>
+        )}
         {error && <Notice tone="bad">{error}</Notice>}
         <Button variant="primary" className="w-full" onClick={start} disabled={busy}>
           {busy ? "Открываю…" : "Начать"}

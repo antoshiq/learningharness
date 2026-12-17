@@ -114,6 +114,71 @@ function ErrorReflectStrip({ onPick, disabled }: { onPick: (msg: string) => void
   );
 }
 
+/** One-line personal rule ("Мои грабли") saved right after a mistake or node milestone. */
+function TakeawayInput({
+  topicId,
+  sessionId,
+  nodeKey,
+  placeholder,
+  compact,
+}: {
+  topicId: number;
+  sessionId: number;
+  nodeKey?: string | null;
+  placeholder?: string;
+  compact?: boolean;
+}) {
+  const [text, setText] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    const t = text.trim();
+    if (!t || busy) return;
+    setBusy(true);
+    try {
+      await api("/api/takeaways", { body: { topicId, sessionId, nodeKey: nodeKey ?? null, text: t } });
+      setSaved(t);
+      setText("");
+      notifyChanged();
+    } catch {
+      /* keep input so learner doesn't lose text */
+    }
+    setBusy(false);
+  };
+
+  if (saved) {
+    return (
+      <div className="enter flex items-center gap-1.5 text-xs text-ok">
+        <Icon name="check" size={13} />
+        <span className="truncate">Сохранено в «Мои грабли»: {saved}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cx("flex items-center gap-1.5", compact ? "mt-2" : "-mt-1")}>
+      <input
+        type="text"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            save();
+          }
+        }}
+        placeholder={placeholder ?? "Своё правило одной строкой («Мои грабли»)…"}
+        className={cx(inputClass, "h-7 flex-1 text-xs")}
+        disabled={busy}
+      />
+      <Button small variant="ghost" onClick={save} disabled={!text.trim() || busy}>
+        {busy ? "…" : "В грабли"}
+      </Button>
+    </div>
+  );
+}
+
 function Item({
   item,
   busy,
@@ -125,6 +190,8 @@ function Item({
   onMark,
   showReflect,
   onReflect,
+  topicId,
+  sessionId,
 }: {
   item: TranscriptItem;
   busy: boolean;
@@ -136,6 +203,8 @@ function Item({
   onMark: (kind: StepFeedbackKind, text: string) => void;
   showReflect?: boolean;
   onReflect?: (attemptId: number, msg: string) => void;
+  topicId: number;
+  sessionId: number;
 }) {
   if (item.type === "assistant") {
     return (
@@ -159,7 +228,12 @@ function Item({
     <>
       <QuestionCard item={item} busy={busy} onAnswer={onAnswer} onInvalid={onInvalid} />
       <StepMarks text={item.question.prompt} marked={marked} onMark={onMark} />
-      {showReflect && onReflect && <ErrorReflectStrip disabled={busy} onPick={(msg) => onReflect(item.attemptId, msg)} />}
+      {showReflect && onReflect && (
+        <>
+          <ErrorReflectStrip disabled={busy} onPick={(msg) => onReflect(item.attemptId, msg)} />
+          <TakeawayInput topicId={topicId} sessionId={sessionId} nodeKey={item.question.node_key} />
+        </>
+      )}
     </>
   );
 }
@@ -536,7 +610,13 @@ export default function SessionPage() {
   }
   const specialMode = parseSessionMode(view.goal);
   const modeLabel =
-    specialMode?.type === "drill" ? "Тренажёр" : specialMode?.type === "capstone" ? "Боевое задание" : KIND[view.kind];
+    specialMode?.type === "drill"
+      ? "Тренажёр"
+      : specialMode?.type === "capstone"
+        ? "Боевое задание"
+        : specialMode?.type === "exam_prep"
+          ? "По списку"
+          : KIND[view.kind];
 
   const marked = new Set(view.feedback.map((f) => `${f.kind}:${f.excerpt}`));
   const onMark = async (kind: StepFeedbackKind, text: string) => {
@@ -713,6 +793,15 @@ export default function SessionPage() {
             </div>
           )}
 
+          {specialMode?.type === "exam_prep" && (
+            <div className="border-b border-border bg-surface/70 px-4 py-2">
+              <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 text-xs">
+                <Badge tone="accent">По списку</Badge>
+                <span className="text-muted">{specialMode.focus || "Охват всех тем и типов заданий из цели и материалов"}</span>
+              </div>
+            </div>
+          )}
+
           {/* The lesson reads like a notebook document: prose with question cells in between. */}
           <div ref={lessonRef} className="mx-auto w-full max-w-3xl flex-1">
             <div className="space-y-5 px-4 pt-4 pb-8 sm:px-8">
@@ -739,6 +828,8 @@ export default function SessionPage() {
             onMark={onMark}
             showReflect={!ended && !waiting && it.type === "question" && it.attemptId === latestWrongAttemptId && !reflectedIds.has(it.attemptId)}
             onReflect={onReflect}
+            topicId={view.topic.id}
+            sessionId={view.id}
           />
         ))}
 
@@ -756,6 +847,13 @@ export default function SessionPage() {
                     Освоено {m.mastered} из {m.total}
                     {m.nextTitle ? ` · открылась следующая: «${m.nextTitle}»` : " · все идеи плана закрыты!"}
                   </div>
+                  <TakeawayInput
+                    topicId={view.topic.id}
+                    sessionId={view.id}
+                    nodeKey={m.key}
+                    compact
+                    placeholder="Зафиксируй главное правило по этой идее одной строкой (необязательно)…"
+                  />
                 </div>
                 <button
                   type="button"
@@ -896,7 +994,12 @@ export default function SessionPage() {
               ) : (
                 (wrong > 0 || (view.summary?.weak?.length ?? 0) > 0 || right > 0) && (
                   <Button variant="secondary" onClick={makeSessionCardsClick} disabled={cardsBusy}>
-                    <Icon name="cards" /> {cardsBusy ? "Создаю карточки…" : "Сделать карточки по слабым местам"}
+                    <Icon name="cards" />{" "}
+                    {cardsBusy
+                      ? "Создаю карточки…"
+                      : wrong > 0
+                        ? `Сделать карточки по ошибкам (${wrong})`
+                        : "Сделать карточки по слабым местам"}
                   </Button>
                 )
               )}

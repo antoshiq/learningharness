@@ -2,6 +2,7 @@ import { and, desc, eq, isNotNull, ne } from "drizzle-orm";
 import type { Db } from "../db";
 import { schema } from "../db";
 import { isAvailable } from "@/lib/plan";
+import { parseSessionMode } from "@/lib/session-modes";
 import type { NodeStatus, PlanNodeView } from "@/lib/types";
 import { getScan, renderTree } from "../repo/scan";
 import { materialsText } from "../materials";
@@ -90,6 +91,94 @@ export function calibrationCue(
   return null;
 }
 
+const MAX_ACTIVE_GAP_MS = 15 * 60_000;
+
+/**
+ * Active study time in minutes for a session, excluding idle breaks longer than
+ * `maxGapMs` (e.g. an overnight pause does not turn a 45-min session into 24h).
+ */
+export function activeSessionMinutes(
+  startedAt: number,
+  timestamps: number[],
+  now = Date.now(),
+  maxGapMs = MAX_ACTIVE_GAP_MS,
+): number {
+  const points = [startedAt, ...timestamps.filter((t) => Number.isFinite(t) && t >= startedAt && t <= now), now].sort(
+    (a, b) => a - b,
+  );
+  let activeMs = 0;
+  for (let i = 1; i < points.length; i++) {
+    const gap = points[i] - points[i - 1];
+    if (gap > 0 && gap <= maxGapMs) activeMs += gap;
+  }
+  return Math.max(0, Math.round(activeMs / 60_000));
+}
+
+/**
+ * Mode-aware time cue for the tutor.
+ * - Normal learning: neutral fact during the session; gentle wrap-up only near/past the limit.
+ * - Exam / list coverage mode: actively paces coverage across all target topics.
+ */
+export function sessionTimeCue(opts: {
+  activeMinutes: number;
+  plannedMinutes: number | null | undefined;
+  isExamPrep: boolean;
+}): string | null {
+  const planned = opts.plannedMinutes;
+  if (!planned || planned <= 0) return null;
+  const active = Math.max(0, Math.round(opts.activeMinutes));
+  const remaining = planned - active;
+
+  if (opts.isExamPrep) {
+    if (remaining <= 0) {
+      return `[время] активно ~${active} мин из ${planned} (запланированное время вышло) — подведи итог (end_session) со списком покрытых и оставшихся пунктов, если ученик сам не просит продолжить.`;
+    }
+    const lateThreshold = Math.max(10, Math.round(planned * 0.25));
+    if (remaining <= lateThreshold) {
+      return `[время] активно ~${active} мин из ${planned} (осталось ~${remaining} мин) — проверь, какие пункты из цели или материалов ещё не затронуты, и перейди к ним.`;
+    }
+    if (active >= Math.round(planned * 0.45)) {
+      return `[время] активно ~${active} мин из ${planned} (осталось ~${remaining} мин) — сверься с общим списком пунктов цели/материалов, чтобы не застрять на одном пункте.`;
+    }
+    return `[время] активно ~${active} мин из ${planned} (осталось ~${remaining} мин).`;
+  }
+
+  if (remaining <= 0) {
+    return `[время] активно ~${active} мин из ${planned} (запланированное время вышло) — на ближайшей логичной паузе предложи завершить сессию (end_session), если ученик сам не просит продолжить.`;
+  }
+  if (remaining <= 5) {
+    return `[время] активно ~${active} мин из ${planned} (осталось ~${remaining} мин) — не начинай большой новый узел, доведи текущую идею или проверку до логичной точки.`;
+  }
+  return `[время] активно ~${active} мин из ${planned}.`;
+}
+
+export function sessionTimeLine(
+  db: Db,
+  session: typeof schema.sessions.$inferSelect,
+  now = Date.now(),
+): string | null {
+  if (!session.plannedMinutes) return null;
+  const attemptTimes = db
+    .select({ createdAt: schema.attempts.createdAt, answeredAt: schema.attempts.answeredAt })
+    .from(schema.attempts)
+    .where(eq(schema.attempts.sessionId, session.id))
+    .all();
+  const sideTimes = db
+    .select({ createdAt: schema.sideMessages.createdAt })
+    .from(schema.sideMessages)
+    .where(eq(schema.sideMessages.sessionId, session.id))
+    .all();
+  const points: number[] = [];
+  for (const a of attemptTimes) {
+    points.push(a.createdAt);
+    if (a.answeredAt != null) points.push(a.answeredAt);
+  }
+  for (const s of sideTimes) points.push(s.createdAt);
+  const activeMinutes = activeSessionMinutes(session.startedAt, points, now);
+  const isExamPrep = parseSessionMode(session.goal)?.type === "exam_prep";
+  return sessionTimeCue({ activeMinutes, plannedMinutes: session.plannedMinutes, isExamPrep });
+}
+
 const KIND_RU = { lesson: "урок", practice: "практика", review: "повторение" } as const;
 
 /** Full context for the first message of a session. */
@@ -155,11 +244,33 @@ export function initialState(db: Db, sessionId: number): string {
     }
   }
 
-  if (session.kind === "lesson" && (past.length > 0 || plan.some((n) => n.status === "mastered"))) {
+  const hasExplicitGoal = !!session.goal.trim();
+  const lastPastEndedAt = past.reduce((max, s) => Math.max(max, s.endedAt ?? 0), 0);
+  const longBreak = lastPastEndedAt > 0 && session.startedAt - lastPastEndedAt >= 8 * 3600_000;
+  if (hasExplicitGoal && !parseSessionMode(session.goal)) {
     out.push(
       "",
-      "Разогрев (Warm-up): ученик возвращается к уже начатой теме — начни сессию с 1–2 коротких вопросов на вспоминание по ранее пройденным узлам до нового материала.",
+      "Приоритет этой сессии — цель ученика и приложенные материалы. Не трать старт на обязательный разогрев по старым узлам, если это не нужно для цели; если в цели или материалах есть темы, которых ещё нет в плане, добавь их через set_plan.",
     );
+  } else if (session.kind === "lesson" && !hasExplicitGoal && (past.length > 0 || plan.some((n) => n.status === "mastered"))) {
+    out.push(
+      "",
+      longBreak
+        ? "Разогрев (Warm-up · «Чистый лист» после паузы >8 ч): не напоминай теорию заранее — начни с 1 короткого вопроса на активное вспоминание по памяти (free или cloze: воспроизвести 2–3 ключевых правила или скелет решения из прошлого блока), затем мягко подсвети только то, что выпало, и переходи дальше."
+        : "Разогрев (Warm-up): ученик возвращается к уже начатой теме — начни сессию с 1–2 коротких вопросов на вспоминание по ранее пройденным узлам до нового материала.",
+    );
+  }
+
+  const savedTakeaways = db
+    .select()
+    .from(schema.takeaways)
+    .where(eq(schema.takeaways.topicId, topic.id))
+    .orderBy(desc(schema.takeaways.id))
+    .limit(10)
+    .all();
+  if (savedTakeaways.length) {
+    out.push("", "Личные правила ученика («Мои грабли» — опирайся на его собственные формулировки, когда они уместны):");
+    for (const tk of savedTakeaways) out.push(`- ${tk.nodeKey ? `[${tk.nodeKey}] ` : ""}${tk.text}`);
   }
 
   const parked = db

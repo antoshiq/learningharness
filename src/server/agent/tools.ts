@@ -5,7 +5,7 @@ import { schema } from "../db";
 import type { ToolDef } from "../llm/types";
 import { initialKnownCard, applyAttempt } from "../mastery";
 import { topoOrder, validatePlan } from "@/lib/plan";
-import { parsonsLines } from "@/lib/grading";
+import { parsonsLines, splitCloze } from "@/lib/grading";
 import { MISCONCEPTION_TYPES, type Question, type SessionSummary } from "@/lib/types";
 import { listDir, readFile, searchCode } from "../repo/tools";
 import { MAX_READ_PAGES, readBookPages, searchBooks } from "../book-read";
@@ -32,20 +32,22 @@ export interface ToolOutcome {
 
 const AskQuestion = z
   .object({
-    node_key: z.string().optional().describe("key узла плана, который проверяет вопрос. Не указывай в диагностике до создания плана."),
-    purpose: z.enum(["probe", "predict", "check", "practice", "review"]),
-    kind: z.enum(["choice", "free", "math", "code", "predict_output", "find_bug", "parsons"]),
+    node_key: z.string().optional().describe("key узла плана, который проверяет вопрос. Не указывай в диагностике и пит-стопе по базе."),
+    purpose: z.enum(["probe", "predict", "check", "practice", "review", "prerequisite"]),
+    kind: z.enum(["choice", "free", "math", "code", "predict_output", "find_bug", "parsons", "cloze"]),
     prompt: z.string().min(1).describe("Текст вопроса в Markdown. Без ответа."),
     options: z.array(z.string()).optional().describe("choice: варианты ответа"),
     correct_option: z.number().int().optional().describe("choice: индекс верного варианта, с нуля"),
-    language: z.enum(["python", "javascript", "sql"]).optional().describe("для code, predict_output, find_bug, parsons (sql — PostgreSQL)"),
+    language: z.enum(["python", "javascript", "sql"]).optional().describe("для code, predict_output, find_bug, parsons и исполняемого cloze (sql — PostgreSQL)"),
     code: z.string().optional().describe("predict_output: программа; find_bug: программа с ошибкой; code: заготовка"),
     solution: z.string().optional().describe("code, find_bug: эталонное решение; parsons: правильная программа"),
-    tests: z.string().optional().describe("code, find_bug: проверки, выполняются после кода ученика"),
+    tests: z.string().optional().describe("code, find_bug и исполняемый cloze: проверки, выполняются после кода ученика"),
     distractors: z.array(z.string()).optional().describe("parsons: лишние неверные строки"),
+    template: z.string().optional().describe("cloze: фрагмент кода, формулы или текста с 1–6 пропусками ___"),
+    blanks: z.array(z.string()).optional().describe("cloze: эталонные ответы для каждого пропуска ___ по порядку (допустимые варианты можно разделять |)"),
     reference_answer: z.string().optional().describe("free, math: что должно быть в верном ответе (ученик не видит)"),
     hints: z.array(z.string()).max(3).optional().describe("подсказки по нарастающей"),
-    explanation: z.string().optional().describe("choice: краткое пояснение, показывается после ответа"),
+    explanation: z.string().optional().describe("choice, cloze: краткое пояснение, показывается после ответа"),
   })
   .superRefine((q, ctx) => {
     const need = (cond: boolean, message: string) => {
@@ -70,6 +72,13 @@ const AskQuestion = z
     if (q.kind === "parsons") {
       const n = parsonsLines(q.solution ?? "").length;
       need(n >= 3 && n <= 14, "parsons: solution должен содержать от 3 до 14 непустых строк");
+    }
+    if (q.kind === "cloze") {
+      need(!!q.template?.trim(), "cloze: нужен template с пропусками ___");
+      const slots = splitCloze(q.template ?? "").length - 1;
+      need(slots >= 1 && slots <= 6, "cloze: в template должно быть от 1 до 6 пропусков ___");
+      need(Array.isArray(q.blanks) && q.blanks.length === slots, "cloze: число элементов в blanks должно совпадать с числом ___ в template");
+      if (q.tests?.trim()) need(!!q.language, "cloze с tests требует language (python, javascript или sql)");
     }
   });
 
@@ -228,7 +237,7 @@ function run(ctx: ToolCtx, name: string, toolUseId: string, input: unknown): Too
           .where(and(eq(schema.nodes.topicId, topic.id), eq(schema.nodes.key, q.node_key)))
           .get();
         if (!node) return err(`Узла "${q.node_key}" нет в плане. Используй key из плана или сначала вызови set_plan.`);
-      } else if (q.purpose !== "probe" && q.purpose !== "predict") {
+      } else if (q.purpose !== "probe" && q.purpose !== "predict" && q.purpose !== "prerequisite") {
         return err(`Для purpose=${q.purpose} нужен node_key.`);
       }
       const row = db

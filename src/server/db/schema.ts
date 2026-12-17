@@ -549,3 +549,17 @@ export const stepFeedback = sqliteTable(
   },
   (t) => [index("step_feedback_session").on(t.sessionId)],
 );
+
+/** Learner's own one-line rules / pitfalls ("Мои грабли"), persisted per topic and woven into notes and lessons. */
+export const takeaways = sqliteTable(
+  "takeaways",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    topicId: integer("topic_id").notNull(),
+    sessionId: integer("session_id"),
+    nodeKey: text("node_key"),
+    text: text("text").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("takeaways_topic").on(t.topicId)],
+);

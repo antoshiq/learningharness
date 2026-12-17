@@ -1,7 +1,7 @@
 // One application turn: take the learner's input, append it to the saved
 // history, then let the model work (possibly several calls with tools) until
 // it asks a question, ends the session, or finishes speaking.
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, gte } from "drizzle-orm";
 import { getDb, schema } from "../db";
 import type { Db } from "../db";
 import { getPracticeIntensity, getRoles, getTheoryDepth } from "../config";
@@ -10,12 +10,11 @@ import { isToolUse, type Block, type ChatMsg, type ToolResultBlock } from "../ll
 import { applyAttempt } from "../mastery";
 import { captureTheory } from "../theory";
 import { takeFeedback } from "../feedback";
-import { gradeAuto, normalizeOutput } from "@/lib/grading";
+import { fillCloze, gradeAuto, normalizeOutput } from "@/lib/grading";
 import type { AnswerPayload, Outcome, Question, SessionSummary, StreamEvent, TurnInput } from "@/lib/types";
 import { compactMessagesForLlm } from "./context";
 import { systemPrompt } from "./prompts";
-import { topicEffectivePace } from "./state";
-import { initialState, planStateText, planView, STATE_PREFIX, SYSTEM_PREFIX } from "./state";
+import { initialState, planStateText, planView, sessionTimeLine, STATE_PREFIX, SYSTEM_PREFIX, topicEffectivePace } from "./state";
 import { executeToolAsync, semesterBookIds, toolDefs } from "./tools";
 import { runClaudeCodeTurn } from "./claude-code";
 import type { PendingState } from "../db/schema";
@@ -53,7 +52,13 @@ export class TurnError extends Error {
 const OUTCOME_RU: Record<Outcome, string> = { correct: "верно", partial: "частично", wrong: "неверно", skipped: "пропущен" };
 
 /** Text of the tool_result the model receives for an answered question. */
-export function answerResultText(attemptId: number, q: Question, a: AnswerPayload, auto: Outcome | null): string {
+export function answerResultText(
+  attemptId: number,
+  q: Question,
+  a: AnswerPayload,
+  auto: Outcome | null,
+  opts?: { sideChatCount?: number },
+): string {
   const lines = [`attempt_id: ${attemptId}`];
   switch (q.kind) {
     case "choice":
@@ -74,16 +79,38 @@ export function answerResultText(attemptId: number, q: Question, a: AnswerPayloa
     case "parsons":
       lines.push(`Порядок строк ученика:\n${(a.lines ?? []).join("\n")}`);
       break;
+    case "cloze": {
+      const blanks = a.blanks ?? [];
+      lines.push(`Заполненные пропуски ученика: ${blanks.map((b, i) => `[${i + 1}] ${b}`).join(" | ")}`);
+      if (q.template) lines.push(`Итоговый вариант:\n${fillCloze(q.template, blanks)}`);
+      if (a.run) {
+        if (a.run.stdout) lines.push(`Вывод:\n${a.run.stdout.slice(0, 2000)}`);
+        if (a.run.error) lines.push(`Ошибка при запуске с тестами:\n${a.run.error.slice(0, 2000)}`);
+      }
+      break;
+    }
     default:
       lines.push(`Ответ ученика:\n${a.text ?? ""}`);
   }
-  lines.push(
-    auto
-      ? `Авто-проверка: ${OUTCOME_RU[auto]}.`
-      : "Авто-проверки нет: оцени ответ и вызови grade_answer с этим attempt_id.",
-  );
+  if (auto) {
+    lines.push(
+      auto === "wrong"
+        ? `Авто-проверка: ${OUTCOME_RU[auto]}. Обязательно вызови grade_answer с этим attempt_id, misconception_type и misconception.`
+        : `Авто-проверка: ${OUTCOME_RU[auto]}.`,
+    );
+  } else {
+    lines.push("Авто-проверки нет: оцени ответ и вызови grade_answer с этим attempt_id.");
+  }
   if (a.confidence) lines.push(`Уверенность: ${a.confidence} из 3.`);
+  if (auto === "wrong" && a.confidence === 3) {
+    lines.push("Уверенная ошибка (3/3): сначала кратко выясни, как ученик рассуждал, и только потом объясняй.");
+  }
   if (a.hintsUsed) lines.push(`Использовано подсказок: ${a.hintsUsed}.`);
+  if ((opts?.sideChatCount ?? 0) > 0) {
+    lines.push(
+      `Во время этого вопроса ученик обращался в боковой чат (${opts!.sideChatCount} сообщ.) — учитывай, что ответ мог опираться на справку.`,
+    );
+  }
   if (a.thinking?.trim()) lines.push(`Мысли вслух:\n${a.thinking.trim()}`);
   return lines.join("\n");
 }
@@ -146,12 +173,25 @@ function appendInput(db: Db, sessionId: number, input: TurnInput, emit: (e: Stre
         .run();
       invalidStreak.delete(sessionKey(sessionId));
       captureTheory(db, attempt, messages);
-      let text = answerResultText(attempt.id, attempt.question, a, auto);
+      const sideChatCount = db
+        .select({ id: schema.sideMessages.id })
+        .from(schema.sideMessages)
+        .where(
+          and(
+            eq(schema.sideMessages.sessionId, sessionId),
+            eq(schema.sideMessages.role, "user"),
+            gte(schema.sideMessages.createdAt, attempt.createdAt),
+          ),
+        )
+        .all().length;
+      let text = answerResultText(attempt.id, attempt.question, a, auto, { sideChatCount });
       if (auto) {
         emit({ type: "graded", attemptId: attempt.id, outcome: auto });
         const line = applyAttempt(db, attempt.id);
         if (line) text += `\n${STATE_PREFIX} ${line}\n${planStateText(db, session.topicId!)}`;
       }
+      const timeLine = sessionTimeLine(db, session);
+      if (timeLine) text += `\n${STATE_PREFIX} ${timeLine}`;
       content = [
         ...pending.siblingResults.map((r) => ({ type: "tool_result" as const, ...r })),
         { type: "tool_result", tool_use_id: pending.toolUseId, content: text },
@@ -182,13 +222,18 @@ function appendInput(db: Db, sessionId: number, input: TurnInput, emit: (e: Stre
       if (!text) throw new TurnError("Пустое сообщение");
       if (pending) content = skipPending(db, pending, "Ученик не ответил на вопрос, а написал сообщение (см. ниже).");
       content.push({ type: "text", text });
+      const timeLine = sessionTimeLine(db, session);
+      if (timeLine) content.push({ type: "text", text: `${STATE_PREFIX} ${timeLine}` });
       break;
     }
 
-    case "continue":
+    case "continue": {
       if (pending) throw new TurnError("Сначала ответь на вопрос", 409);
       content = [{ type: "text", text: `${SYSTEM_PREFIX} Дальше` }];
+      const timeLine = sessionTimeLine(db, session);
+      if (timeLine) content.push({ type: "text", text: `${STATE_PREFIX} ${timeLine}` });
       break;
+    }
 
     case "more":
       if (pending) content = skipPending(db, pending, "Ученик не стал пока отвечать: он попросил объяснить подробнее (см. ниже). После объяснения задай этот вопрос снова.");

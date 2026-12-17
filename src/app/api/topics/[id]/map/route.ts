@@ -5,6 +5,7 @@ import { handle, intParam, json } from "@/server/http";
 import { chatAs } from "@/server/llm";
 import { isText } from "@/server/llm/types";
 import { materialsText } from "@/server/materials";
+import { repoSnapshotForMap } from "@/server/repo/pick";
 
 const MAP_SYSTEM = `Ты составляешь «Карту 80/20» для глубокого погружения по методу MIT (Ultralearning).
 Задача — за 5 минут чтения дать ученику ясную ментальную модель всей темы сверху вниз, без воды.
@@ -25,7 +26,7 @@ const MAP_SYSTEM = `Ты составляешь «Карту 80/20» для гл
 ## Маршрут погружения
 2–3 предложения: в каком порядке бурить эти идеи и на что сделать упор.
 
-Не пиши длинных лекций — объём до 450 слов, только концентрированная суть.`;
+Не пиши длинных лекций — объём до 450 слов, только концентрированная суть. Если даны файлы репозитория или приложенные материалы — опирайся строго на их реальный стек и содержание, не выдумывай технологии, которых в них нет.`;
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -41,7 +42,12 @@ export const POST = (_req: Request, ctx: Ctx) =>
     const parts = [`Тема: ${topic.title}`];
     if (topic.goal) parts.push(`Цель ученика: ${topic.goal}`);
     if (preset) parts.push(`Выбранный темп погружения: ${preset.label} (${preset.duration}, ориентир ${preset.targetNodes[0]}–${preset.targetNodes[1]} ключевых идей).`);
-    if (topic.repoMap) parts.push(`Карта репозитория:\n${topic.repoMap.slice(0, 6000)}`);
+    if (topic.repoMap) {
+      parts.push(`Карта репозитория:\n${topic.repoMap.slice(0, 6000)}`);
+    } else if (topic.kind === "repo" && topic.repoPath) {
+      const snap = await repoSnapshotForMap(topic.repoPath);
+      if (snap) parts.push(snap);
+    }
     const mat = materialsText(id);
     if (mat) parts.push(`Прикреплённые материалы:\n${mat.slice(0, 12000)}`);
 

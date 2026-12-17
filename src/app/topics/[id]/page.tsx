@@ -48,6 +48,8 @@ interface Detail {
   }[];
   calibration: { level: number; total: number; correct: number }[];
   parking: { id: number; text: string; done: boolean; createdAt: number }[];
+  takeaways: { id: number; nodeKey: string | null; text: string; createdAt: number }[];
+  dueCardsCount?: number;
   materials: Material[];
   usage: UsageTotals;
   /** Set when the topic is a module of a semester. */
@@ -214,6 +216,91 @@ function Notes({ topic, onSaved }: { topic: Detail["topic"]; onSaved: () => Prom
         </p>
       )}
     </div>
+  );
+}
+
+/** Personal one-line rules & pitfalls ("Мои грабли"), written in the learner's own words. */
+function TakeawaysPanel({
+  topicId,
+  items,
+  nodeTitle,
+  onChanged,
+}: {
+  topicId: number;
+  items: Detail["takeaways"];
+  nodeTitle: (k: string | null) => string;
+  onChanged: () => Promise<void>;
+}) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const add = async () => {
+    const t = text.trim();
+    if (!t || busy) return;
+    setBusy(true);
+    try {
+      await api("/api/takeaways", { body: { topicId, text: t } });
+      setText("");
+      await onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: number) => {
+    await api("/api/takeaways", { method: "PATCH", body: { id, remove: true } });
+    await onChanged();
+  };
+
+  return (
+    <Card className="space-y-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-[15px] font-semibold text-bright">Мои грабли и личные правила</h3>
+        <span className="text-xs text-muted">Твои формулировки — попадают в шпаргалку и напоминаются на уроках</span>
+      </div>
+      {items.length > 0 ? (
+        <ul className="space-y-1.5">
+          {items.map((tk) => (
+            <li key={tk.id} className="flex items-start gap-2 rounded-sm border border-border bg-bg/60 px-2.5 py-1.5 text-sm">
+              <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-warn" />
+              <div className="min-w-0 flex-1">
+                {tk.nodeKey && <span className="mr-1.5 text-xs text-muted">[{nodeTitle(tk.nodeKey)}]</span>}
+                <span className="text-bright">{tk.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => remove(tk.id)}
+                aria-label="Удалить правило"
+                className="shrink-0 text-xs text-muted hover:text-bad"
+              >
+                <Icon name="cross" size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted">Пока пусто. Записывай сюда короткие правила своими словами после разбора ошибок.</p>
+      )}
+      <div className="flex items-center gap-2">
+        <input
+          type="text"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              add();
+            }
+          }}
+          placeholder="Добавить своё правило одной строкой…"
+          className={cx(inputClass, "flex-1 text-sm")}
+          disabled={busy}
+        />
+        <Button small variant="secondary" onClick={add} disabled={!text.trim() || busy}>
+          {busy ? "…" : "Добавить"}
+        </Button>
+      </div>
+    </Card>
   );
 }
 
@@ -765,6 +852,7 @@ export default function TopicPage() {
               <div key={knowledgeSub} className="enter">
                 {knowledgeSub === "cheat" && (
                   <div className="space-y-6">
+                    <TakeawaysPanel topicId={d.topic.id} items={d.takeaways ?? []} nodeTitle={nodeTitle} onChanged={load} />
                     <Notes topic={d.topic} onSaved={load} />
                     <section className="space-y-2.5 border-t border-border pt-5">
                       <h3 className="text-sm font-semibold text-bright">Выдержки теории из уроков</h3>
@@ -915,6 +1003,7 @@ export default function TopicPage() {
         initialGoal={start === "lesson" ? lessonGoal : ""}
         canPractice={started}
         canReview={due > 0}
+        dueCardsCount={d.dueCardsCount ?? 0}
         immersion={isImmersion}
         plan={d.plan}
         onClose={() => {

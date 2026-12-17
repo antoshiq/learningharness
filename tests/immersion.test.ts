@@ -153,10 +153,49 @@ describe("MIT Deep Immersion prompt & persistence", () => {
     expect(applyAttempt(db, a1.id)).toContain("подсказкой");
     expect(db.select().from(schema.nodes).where(eq(schema.nodes.topicId, topic.id)).get()!.status).toBe("learning");
 
-    // 2nd attempt guessed (confidence 1) -> still stays learning!
+    // 2nd attempt guessed (confidence 1) -> still stays learning AND does not inflate correctCount!
     const a2 = makeAttempt({ hintsUsed: 0, confidence: 1 });
     expect(applyAttempt(db, a2.id)).toContain("подсказкой или наугад");
-    expect(db.select().from(schema.nodes).where(eq(schema.nodes.topicId, topic.id)).get()!.status).toBe("learning");
+    const afterAided = db.select().from(schema.nodes).where(eq(schema.nodes.key, "inner-join")).get()!;
+    expect(afterAided.status).toBe("learning");
+    expect(afterAided.correctCount).toBe(0);
+
+    // 3rd attempt (first clean) -> 1/2 stays learning, NOT promoted via prior guesses
+    const a3 = makeAttempt({ hintsUsed: 0, confidence: 2 });
+    expect(applyAttempt(db, a3.id)).toContain("1/2");
+    expect(db.select().from(schema.nodes).where(eq(schema.nodes.key, "inner-join")).get()!.status).toBe("learning");
+
+    // 4th attempt (second clean) -> mastered
+    const a4 = makeAttempt({ hintsUsed: 0, confidence: 3 });
+    expect(applyAttempt(db, a4.id)).toContain("освоен");
+    expect(db.select().from(schema.nodes).where(eq(schema.nodes.key, "inner-join")).get()!.status).toBe("mastered");
+
+    // Two clean choice-only attempts stay learning until a non-choice format confirms mastery
+    db.insert(schema.nodes).values({ topicId: topic.id, key: "outer-join", title: "OUTER JOIN", deps: [], status: "new", orderIdx: 2 }).run();
+    const makeKindAttempt = (nodeKey: string, kind: "choice" | "free") =>
+      db
+        .insert(schema.attempts)
+        .values({
+          sessionId: session.id,
+          topicId: topic.id,
+          nodeKey,
+          toolUseId: `tu_${Math.random()}`,
+          purpose: "check",
+          kind,
+          question: kind === "choice" ? { purpose: "check", kind: "choice", prompt: "?", options: ["a", "b"], correct_option: 0 } : { purpose: "check", kind: "free", prompt: "Explain" },
+          outcome: "correct",
+          hintsUsed: 0,
+          confidence: 3,
+          createdAt: now,
+          answeredAt: now,
+        })
+        .returning()
+        .get();
+    expect(applyAttempt(db, makeKindAttempt("outer-join", "choice").id)).toContain("1/2");
+    expect(applyAttempt(db, makeKindAttempt("outer-join", "choice").id)).toContain("только choice");
+    expect(db.select().from(schema.nodes).where(eq(schema.nodes.key, "outer-join")).get()!.status).toBe("learning");
+    expect(applyAttempt(db, makeKindAttempt("outer-join", "free").id)).toContain("освоен");
+    expect(db.select().from(schema.nodes).where(eq(schema.nodes.key, "outer-join")).get()!.status).toBe("mastered");
 
     // Clean attempt on a brand-new node -> 1/2 stays learning, 2nd clean -> mastered
     db.insert(schema.nodes).values({ topicId: topic.id, key: "left-join", title: "LEFT JOIN", deps: [], status: "new", orderIdx: 1 }).run();
@@ -303,5 +342,196 @@ describe("MIT Deep Immersion prompt & persistence", () => {
     const converted = db.select().from(schema.topics).where(eq(schema.topics.id, convertedId)).get()!;
     expect(converted.pace).toBe("immersion");
     expect(converted.brief).toContain("Кэш в памяти");
+  });
+
+  it("masks active pending question from side chat, computes mode-aware active timer, prioritizes session goal, and snapshots repos for 80/20 map", async () => {
+    const { buildSideLessonContext } = await import("@/server/agent/context");
+    const { answerResultText } = await import("@/server/agent/run");
+    const { formatExamPrepGoal } = await import("@/lib/session-modes");
+    const { repoSnapshotForMap } = await import("@/server/repo/pick");
+
+    // 1. Side-chat context masks the currently pending question while preserving past Qs and prose
+    const sideCtx = buildSideLessonContext(
+      [
+        { role: "assistant", content: [{ type: "text", text: "Разбираем идею." }, { type: "tool_use", id: "q_old", name: "ask_question", input: { prompt: "Старый вопрос", options: ["A", "B"] } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "q_old", content: "ok" }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Следующий шаг." },
+            { type: "tool_use", id: "q_open", name: "ask_question", input: { prompt: "СЕКРЕТНОЕ УСЛОВИЕ", options: ["Верно", "Неверно"], code: "def secret(): pass" } },
+          ],
+        },
+      ],
+      "q_open",
+    );
+    expect(sideCtx).toContain("Старый вопрос");
+    expect(sideCtx).toContain("условие скрыто");
+    expect(sideCtx).not.toContain("СЕКРЕТНОЕ УСЛОВИЕ");
+    expect(sideCtx).not.toContain("def secret()");
+
+    // 2. answerResultText includes grade_answer cue, confident-error cue, and side-chat cue
+    const resTxt = answerResultText(
+      42,
+      { purpose: "check", kind: "choice", prompt: "?", options: ["x", "y"], correct_option: 1 },
+      { choice: 0, confidence: 3 },
+      "wrong",
+      { sideChatCount: 2 },
+    );
+    expect(resTxt).toContain("Обязательно вызови grade_answer");
+    expect(resTxt).toContain("Уверенная ошибка (3/3)");
+    expect(resTxt).toContain("обращался в боковой чат (2 сообщ.)");
+
+    // 3. Active session timer excludes overnight breaks and adapts to normal vs exam_prep mode
+    const base = 1_700_000_000_000;
+    const min = 60_000;
+    const activeMin = stateMod.activeSessionMinutes(
+      base,
+      [base + 10 * min, base + 20 * min, base + 12 * 60 * min, base + 12 * 60 * min + 5 * min],
+      base + 12 * 60 * min + 10 * min,
+    );
+    expect(activeMin).toBe(30);
+
+    expect(stateMod.sessionTimeCue({ activeMinutes: 20, plannedMinutes: null, isExamPrep: false })).toBeNull();
+    const normalMid = stateMod.sessionTimeCue({ activeMinutes: 20, plannedMinutes: 45, isExamPrep: false })!;
+    expect(normalMid).toBe("[время] активно ~20 мин из 45.");
+    expect(stateMod.sessionTimeCue({ activeMinutes: 42, plannedMinutes: 45, isExamPrep: false })).toContain("не начинай большой новый узел");
+    expect(stateMod.sessionTimeCue({ activeMinutes: 47, plannedMinutes: 45, isExamPrep: false })).toContain("предложи завершить сессию");
+
+    expect(stateMod.sessionTimeCue({ activeMinutes: 22, plannedMinutes: 45, isExamPrep: true })).toContain("не застрять на одном пункте");
+    expect(stateMod.sessionTimeCue({ activeMinutes: 36, plannedMinutes: 45, isExamPrep: true })).toContain("ещё не затронуты");
+
+    // 4. Explicit session goal suppresses forced Warm-up, and exam_prep prompt activates
+    const db = dbmod.getDb();
+    const { schema } = dbmod;
+    const now = Date.now();
+    const topic = db.insert(schema.topics).values({ title: "Алгоритмы", pace: "immersion", createdAt: now, updatedAt: now }).returning().get();
+    db.insert(schema.nodes).values({ topicId: topic.id, key: "sort", title: "Сортировки", deps: [], status: "mastered", orderIdx: 0 }).run();
+    const sGoal = db
+      .insert(schema.sessions)
+      .values({ topicId: topic.id, kind: "lesson", goal: "Разобрать графы по конспекту", messages: [], startedAt: now })
+      .returning()
+      .get();
+    const stGoal = stateMod.initialState(db, sGoal.id);
+    expect(stGoal).toContain("Приоритет этой сессии");
+    expect(stGoal).not.toContain("Разогрев (Warm-up):");
+
+    const sPlain = db
+      .insert(schema.sessions)
+      .values({ topicId: topic.id, kind: "lesson", goal: "", messages: [], startedAt: now })
+      .returning()
+      .get();
+    expect(stateMod.initialState(db, sPlain.id)).toContain("Разогрев (Warm-up):");
+
+    const examPrompt = systemPrompt("practice", "topic", "balanced", { sessionGoal: formatExamPrepGoal("12 задач") });
+    expect(examPrompt).toContain("По списку / Подготовка к контрольной");
+    expect(examPrompt).toContain("Охват важнее застревания");
+
+    // 5. Repo snapshot for 80/20 map grounds overview in real project files
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "tutor-map-repo-"));
+    try {
+      fs.writeFileSync(path.join(tmpRepo, "README.md"), "# Sample App\nDemo project.\n");
+      fs.writeFileSync(path.join(tmpRepo, "main.py"), "def run():\n    return 42\n");
+      const snap = await repoSnapshotForMap(tmpRepo);
+      expect(snap).toContain("README.md");
+      expect(snap).toContain("main.py");
+      expect(snap).toContain("def run()");
+      expect(await repoSnapshotForMap(path.join(tmpRepo, "missing"))).toBeNull();
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it("supports cloze validation, prerequisite detours without penalizing main nodes, blank-page retrieval after long break, and personal takeaways in state and notes", async () => {
+    const { executeTool } = await import("@/server/agent/tools");
+    const { applyAttempt } = await import("@/server/mastery");
+    const { notesContext } = await import("@/server/notes");
+    const db = dbmod.getDb();
+    const { schema } = dbmod;
+    const now = Date.now();
+
+    const topic = db.insert(schema.topics).values({ title: "Структуры данных", pace: "immersion", createdAt: now, updatedAt: now }).returning().get();
+    db.insert(schema.nodes).values({ topicId: topic.id, key: "hash", title: "Хэш-таблицы", deps: [], status: "learning", orderIdx: 0 }).run();
+
+    // Past session ended 12 hours ago -> triggers blank-page retrieval ("Чистый лист")
+    db.insert(schema.sessions)
+      .values({
+        topicId: topic.id,
+        kind: "lesson",
+        messages: [],
+        startedAt: now - 13 * 3600_000,
+        endedAt: now - 12 * 3600_000,
+        summary: { learned: ["Массивы"], weak: ["Коллизии"], next: "Хэш-таблицы" },
+      })
+      .run();
+
+    // Personal takeaway ("Мои грабли")
+    db.insert(schema.takeaways)
+      .values({ topicId: topic.id, nodeKey: "hash", text: "Для безопасного чтения ключа используй .get(), а не []", createdAt: now })
+      .run();
+
+    const sNew = db
+      .insert(schema.sessions)
+      .values({ topicId: topic.id, kind: "lesson", goal: "", messages: [], startedAt: now })
+      .returning()
+      .get();
+
+    const init = stateMod.initialState(db, sNew.id);
+    expect(init).toContain("«Чистый лист» после паузы >8 ч");
+    expect(init).toContain("Личные правила ученика («Мои грабли»");
+    expect(init).toContain("Для безопасного чтения ключа используй .get(), а не []");
+
+    const notesCtx = notesContext(topic.id);
+    expect(notesCtx).toContain("Личные правила ученика («Мои грабли»");
+    expect(notesCtx).toContain("[hash] Для безопасного чтения ключа используй .get(), а не []");
+
+    // Cloze validation in ask_question
+    const ctx = { db, session: sNew, topic };
+    const badCloze = executeTool(ctx, "ask_question", "t_bad", {
+      node_key: "hash",
+      purpose: "check",
+      kind: "cloze",
+      prompt: "Заполни",
+      template: "x = d.___(k) + ___",
+      blanks: ["get"],
+    });
+    expect(badCloze.isError).toBe(true);
+
+    const okCloze = executeTool(ctx, "ask_question", "t_ok", {
+      node_key: "hash",
+      purpose: "check",
+      kind: "cloze",
+      prompt: "Заполни",
+      language: "python",
+      template: "def f(d, k): return d.___(k, ___)",
+      blanks: ["get", "None"],
+      tests: "assert f({}, 'a') is None",
+    });
+    expect(okCloze.isError).toBeFalsy();
+    expect(okCloze.pendingAttemptId).toBeGreaterThan(0);
+
+    // Prerequisite detour allowed without node_key and never alters main node mastery
+    const detour = executeTool(ctx, "ask_question", "t_det", {
+      purpose: "prerequisite",
+      kind: "cloze",
+      prompt: "Пит-стоп на базу",
+      template: "Метод безопасного чтения: ___",
+      blanks: ["get"],
+    });
+    expect(detour.isError).toBeFalsy();
+    const detAttemptId = detour.pendingAttemptId!;
+    db.update(schema.attempts)
+      .set({ outcome: "wrong", answeredAt: now })
+      .where(eq(schema.attempts.id, detAttemptId))
+      .run();
+    expect(applyAttempt(db, detAttemptId)).toBeNull();
+    expect(db.select().from(schema.nodes).where(eq(schema.nodes.key, "hash")).get()!.wrongCount).toBe(0);
+
+    // Prompt rules include fading ladder, prerequisite detour, and solution-review with true-valid cases
+    const p = systemPrompt("lesson", "topic", "balanced", { pace: "immersion", practiceIntensity: "high" });
+    expect(p).toContain("Пит-стоп на базу");
+    expect(p).toContain("cloze (заполни пропуски)");
+    expect(p).toContain("Проверь чужое решение");
+    expect(p).toContain("25–35%");
   });
 });

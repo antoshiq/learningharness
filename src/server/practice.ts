@@ -30,6 +30,7 @@ function checkable(q: Question): boolean {
   if (q.kind === "code" || q.kind === "find_bug") return !!q.tests && !!q.solution && !!q.language;
   if (q.kind === "predict_output") return !!q.code && !!q.language;
   if (q.kind === "parsons") return !!q.solution;
+  if (q.kind === "cloze") return !!q.template && Array.isArray(q.blanks) && q.blanks.length > 0;
   return SELF_GRADED.includes(q.kind) && !!(q.reference_answer || q.explanation);
 }
 

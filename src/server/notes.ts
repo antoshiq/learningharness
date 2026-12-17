@@ -58,6 +58,17 @@ export function notesContext(topicId: number): string {
     out.push("", "Ошибки ученика:");
     for (const a of mistakes.slice(0, 15)) out.push(`- [${a.nodeKey ?? "диагностика"}] ${a.misconceptionType ? a.misconceptionType + ": " : ""}${a.misconception}`);
   }
+  const takeaways = db
+    .select()
+    .from(schema.takeaways)
+    .where(eq(schema.takeaways.topicId, topicId))
+    .orderBy(desc(schema.takeaways.id))
+    .limit(15)
+    .all();
+  if (takeaways.length) {
+    out.push("", "Личные правила ученика («Мои грабли» — обязательно сохрани эти формулировки в разделе «Частые ошибки»):");
+    for (const tk of takeaways) out.push(`- ${tk.nodeKey ? `[${tk.nodeKey}] ` : ""}${tk.text}`);
+  }
   out.push("", "Вопросы из уроков с эталонами:");
   for (const a of attempts.slice(0, 30)) {
     const q = a.question;

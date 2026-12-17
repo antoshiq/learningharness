@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, lte } from "drizzle-orm";
 import { planView } from "@/server/agent/state";
 import { getDb, schema } from "@/server/db";
 import { handle, intParam, json } from "@/server/http";
@@ -79,6 +79,17 @@ export const GET = (_req: Request, ctx: Ctx) =>
       .where(and(eq(schema.oralExams.topicId, id), eq(schema.oralExams.status, "done")))
       .get();
     const cardsCount = db.select({ id: schema.cards.id }).from(schema.cards).where(eq(schema.cards.topicId, id)).all().length;
+    const dueCardsCount = db
+      .select({ id: schema.cards.id })
+      .from(schema.cards)
+      .where(and(eq(schema.cards.topicId, id), lte(schema.cards.dueAt, Date.now())))
+      .all().length;
+    const takeaways = db
+      .select()
+      .from(schema.takeaways)
+      .where(eq(schema.takeaways.topicId, id))
+      .orderBy(desc(schema.takeaways.id))
+      .all();
 
     return json({
       topic,
@@ -88,6 +99,8 @@ export const GET = (_req: Request, ctx: Ctx) =>
       calibration,
       materials: listMaterials(id),
       parking: db.select().from(schema.parking).where(eq(schema.parking.topicId, id)).orderBy(desc(schema.parking.id)).all(),
+      takeaways,
+      dueCardsCount,
       usage: usageTotals({ topicId: id }),
       semester: sem,
       immersion: {
@@ -143,6 +156,7 @@ export const DELETE = (_req: Request, ctx: Ctx) =>
       tx.delete(schema.topicFiles).where(eq(schema.topicFiles.topicId, id)).run();
       tx.delete(schema.explanations).where(eq(schema.explanations.topicId, id)).run();
       tx.delete(schema.parking).where(eq(schema.parking.topicId, id)).run();
+      tx.delete(schema.takeaways).where(eq(schema.takeaways.topicId, id)).run();
       tx.delete(schema.sessions).where(eq(schema.sessions.topicId, id)).run();
       tx.delete(schema.nodes).where(eq(schema.nodes.topicId, id)).run();
       tx.update(schema.briefs).set({ topicId: null }).where(eq(schema.briefs.topicId, id)).run();

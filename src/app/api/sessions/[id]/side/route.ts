@@ -1,10 +1,10 @@
 import { eq } from "drizzle-orm";
+import { buildSideLessonContext } from "@/server/agent/context";
 import { sideSystemPrompt } from "@/server/agent/prompts";
-import { isHiddenText } from "@/server/agent/state";
 import { getDb, schema } from "@/server/db";
 import { handle, intParam, sse } from "@/server/http";
 import { chatAs } from "@/server/llm";
-import { isText, isToolUse, type ChatMsg } from "@/server/llm/types";
+import { isText, type ChatMsg } from "@/server/llm/types";
 
 /**
  * Side AI assistant docked next to the lesson: sees the visible lesson so far
@@ -32,23 +32,9 @@ export const POST = (req: Request, ctx: { params: Promise<{ id: string }> }) =>
     const session = db.select().from(schema.sessions).where(eq(schema.sessions.id, id)).get();
     if (!session) throw new Error("Сессия не найдена");
 
-    // Learner-visible lesson so far: tutor text and question prompts, never answer keys.
-    const visible: string[] = [];
-    for (const m of session.messages) {
-      for (const b of m.content) {
-        if (isText(b) && !isHiddenText(b.text)) visible.push(`${m.role === "user" ? "Ученик" : "Репетитор"}: ${b.text}`);
-        else if (isToolUse(b) && b.name === "ask_question") {
-          const q = b.input as { prompt?: string; options?: string[]; code?: string; kind?: string };
-          visible.push(
-            `Вопрос репетитора: ${q.prompt ?? ""}` +
-              (q.options ? `\nВарианты: ${q.options.join(" | ")}` : "") +
-              (q.code && q.kind !== "code" ? `\nКод:\n${q.code}` : ""),
-          );
-        }
-      }
-    }
-    const lesson = visible.slice(-16).join("\n\n").slice(-16000);
+    // Learner-visible lesson so far: never answer keys, and hide the currently open question.
     const hasPendingQuestion = !!session.pending;
+    const lesson = buildSideLessonContext(session.messages, session.pending?.toolUseId ?? null);
 
     const prior = db.select().from(schema.sideMessages).where(eq(schema.sideMessages.sessionId, id)).orderBy(schema.sideMessages.id).all();
     const messages: ChatMsg[] = [

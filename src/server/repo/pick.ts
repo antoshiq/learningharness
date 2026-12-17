@@ -132,3 +132,24 @@ export function readChosen(scan: ScanResult, chosen: string[], budget: number, n
   }
   return { text: out.join("\n\n"), used };
 }
+
+/**
+ * Compact snapshot of a repository (file tree + key files) for generating a
+ * grounded 80/20 overview map before the first lesson builds `repo_map`.
+ */
+export async function repoSnapshotForMap(repoPath: string, budget = 28_000): Promise<string | null> {
+  try {
+    const scan = openScan(repoPath);
+    const { tree, chosen } = await pickFiles(
+      scan,
+      "составить карту 80/20 по реальному стеку, структуре, точкам входа и ключевым модулям проекта",
+      8,
+    );
+    const { text } = readChosen(scan, chosen, budget);
+    const sections = [`Дерево файлов репозитория:\n${tree.slice(0, 8000)}`];
+    if (text) sections.push(`Ключевые файлы репозитория:\n${text}`);
+    return sections.join("\n\n");
+  } catch {
+    return null;
+  }
+}
